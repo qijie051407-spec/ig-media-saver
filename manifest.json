@@ -18,7 +18,6 @@
       ],
       "matches": [
         "https://www.instagram.com/*",
-        "https://www.facebook.com/*",
         "https://vk.com/*",
         "https://vk.ru/*",
         "https://vkvideo.ru/*"
@@ -26,10 +25,9 @@
       "run_at": "document_idle"
     }
   ],
-  "description": "One-click download of Instagram, Facebook and VK photos and videos. 一键下载 IG / FB / VK 图片和视频。",
+  "description": "Download Instagram posts, reels, carousels and VK clips with one click.",
   "host_permissions": [
     "https://www.instagram.com/*",
-    "https://www.facebook.com/*",
     "https://vk.com/*",
     "https://vk.ru/*",
     "https://vkvideo.ru/*"
@@ -41,9 +39,9 @@
     "48": "icons/icon48.png"
   },
   "manifest_version": 3,
-  "name": "Media Saver (IG / FB / VK)",
+  "name": "Media Saver (IG / VK)",
   "permissions": [
     "downloads"
   ],
-  "version": "2.2.0"
+  "version": "2.3.0"
 }
