@@ -163,8 +163,9 @@
   const DOWNLOAD_SVG =
     '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" ' +
     'stroke="currentColor" stroke-width="2" stroke-linecap="round" ' +
-    'stroke-linejoin="round"><path d="M12 3v12"/><path d="M6 11l6 6 6-6"/>' +
-    '<path d="M4 21h16"/></svg>';
+    'stroke-linejoin="round"><path d="M12 2v10"/><path d="M7 8l5 5 5-5"/>' +
+    '<path d="M3 15v4a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-4"/>' +
+    '<path d="M3 19h18"/></svg>';
 
   // Button that sits in the post action bar, next to Like/Comment/Share/Save,
   // styled like Instagram's own icon buttons. One click downloads directly.
@@ -372,8 +373,12 @@
         }
         const code = shortcodeFromUrl(link.getAttribute("href"));
         const btn = makeOverlayButton(() => downloadPost(link, code));
-        btn.style.width = "34px";
-        btn.style.height = "34px";
+        btn.style.width = "44px";
+        btn.style.height = "44px";
+        btn.style.top = "50%";
+        btn.style.right = "auto";
+        btn.style.left = "50%";
+        btn.style.transform = "translate(-50%, -50%)";
         link.appendChild(btn);
       });
 
