@@ -218,8 +218,15 @@
   ];
 
   function svgLabel(el) {
-    const svg = el.querySelector("svg");
-    return (svg && (svg.getAttribute("aria-label") || "")) || "";
+    const svg = el.tagName === "svg" ? el : el.querySelector("svg");
+    if (!svg) return "";
+    const title = svg.querySelector("title");
+    return (
+      svg.getAttribute("aria-label") ||
+      (title && title.textContent) ||
+      el.getAttribute("aria-label") ||
+      ""
+    );
   }
 
   // Locate the action bar (Like / Comment / Share ... Save) inside a post.
@@ -295,7 +302,42 @@
     return bar.parentElement || document.body;
   }
 
+
+  // Primary route: anchor on the Save/收藏 icon itself, wherever it is.
+  function decorateBySaveAnchor() {
+    document.querySelectorAll("svg").forEach((svg) => {
+      const label = svgLabel(svg);
+      if (!SAVE_LABELS.some((l) => label.includes(l))) return;
+      const control =
+        svg.closest('button, [role="button"], a') || svg.parentElement;
+      if (!control || control.dataset.igmsAnchor) return;
+      // The bar is the widest short ancestor of the Save control.
+      let bar = control.parentElement;
+      for (let depth = 0; bar && depth < 6; depth++) {
+        const r = bar.getBoundingClientRect();
+        if (r.width > 200 && r.height >= 24 && r.height <= 90) break;
+        bar = bar.parentElement;
+      }
+      if (!bar) return;
+      if (bar.querySelector(".igms-bar-btn")) {
+        control.dataset.igmsAnchor = "1";
+        return;
+      }
+      control.dataset.igmsAnchor = "1";
+      const container = postContainerFor(bar);
+      const btn = makeBarButton(() => downloadPost(container, null));
+      if (control.parentElement !== bar) {
+        control.parentElement.parentElement.insertBefore(
+          btn, control.parentElement
+        );
+      } else {
+        bar.insertBefore(btn, control);
+      }
+    });
+  }
+
   function decorateMedia() {
+    decorateBySaveAnchor();
     // Action-bar download button next to Save, wherever the bar is.
     findActionBars().forEach(({ bar, buttons }) => {
       bar.dataset.igmsBar = "1";
@@ -370,8 +412,9 @@
     btn.classList.add("igms-floating-btn");
     btn.title = "Download current post (IG Media Saver)";
     btn.style.cssText +=
-      "position:fixed;top:auto;right:18px;bottom:18px;width:48px;height:48px;" +
-      "background:rgba(20,20,20,.85);box-shadow:0 2px 10px rgba(0,0,0,.5)";
+      "position:fixed;top:auto;right:18px;bottom:96px;width:52px;height:52px;" +
+      "background:linear-gradient(135deg,#833ab4,#fd1d1d,#fcb045);" +
+      "box-shadow:0 3px 12px rgba(0,0,0,.55)";
     document.body.appendChild(btn);
   }
 
