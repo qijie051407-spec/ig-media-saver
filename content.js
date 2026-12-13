@@ -187,8 +187,8 @@
   }
 
   // Search page HTML for direct media URLs embedded by FB/VK players.
-  function embeddedMediaUrls() {
-    const html = document.documentElement.innerHTML;
+  function embeddedMediaUrls(htmlArg) {
+    const html = htmlArg || document.documentElement.innerHTML;
     const found = [];
     const patterns = [
       // Facebook
@@ -197,6 +197,11 @@
       /"playable_url_quality_hd":"([^"]+)"/g,
       /"playable_url":"([^"]+)"/g,
       // VK
+      /"mp4_1080":"([^"]+)"/g,
+      /"mp4_720":"([^"]+)"/g,
+      /"mp4_480":"([^"]+)"/g,
+      /"mp4_360":"([^"]+)"/g,
+      /"mp4_240":"([^"]+)"/g,
       /"url1080":"([^"]+)"/g,
       /"url720":"([^"]+)"/g,
       /"url480":"([^"]+)"/g,
@@ -212,6 +217,28 @@
       if (found.length) break; // best quality tier present wins
     }
     return [...new Set(found)];
+  }
+
+
+  function resourceMp4Urls() {
+    try {
+      return performance
+        .getEntriesByType("resource")
+        .map((e) => e.name)
+        .filter((u) => u.includes(".mp4"))
+        .reverse();
+    } catch (e) {
+      return [];
+    }
+  }
+
+  function htmlMp4Urls() {
+    const html = document.documentElement.innerHTML;
+    const urls = [];
+    const re = /https?:\\?\/\\?\/[^"'\\\s]+\.mp4[^"'\\\s]*/g;
+    let m;
+    while ((m = re.exec(html)) !== null) urls.push(unescapeUrl(m[0]));
+    return [...new Set(urls)];
   }
 
   function largestVisibleMedia() {
@@ -234,8 +261,21 @@
   async function downloadGeneric() {
     const site = IS_FB ? "fb" : IS_VK ? "vk" : "media";
     const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-");
-    // 1) Embedded direct video URLs (FB/VK players).
-    const urls = embeddedMediaUrls();
+    // 1) Direct video URLs: player data, loaded resources, any mp4 in page.
+    let urls = [
+      ...embeddedMediaUrls(),
+      ...resourceMp4Urls().filter((u) => !u.includes("bytestart")),
+      ...htmlMp4Urls(),
+    ];
+    if (!urls.length) {
+      // SPA pages may not embed the file URL; refetch the page HTML.
+      try {
+        const res = await fetch(location.href, { credentials: "include" });
+        urls = embeddedMediaUrls(await res.text());
+      } catch (e) {
+        console.warn("[Media Saver] page refetch failed", e);
+      }
+    }
     if (urls.length) {
       const items = urls.slice(0, 1).map((url) => ({
         url,
@@ -244,7 +284,13 @@
       if (sendDownload(items)) toast("Downloading video…");
       return;
     }
-    // 2) Visible media element with a real http source.
+    // 2) A video is on screen but no direct file found: say so instead of
+    //    silently downloading its poster image.
+    if (document.querySelector("video")) {
+      toast("Video file not found yet. Let it play a few seconds, then retry.");
+      return;
+    }
+    // 3) Visible image with a real http source.
     const media = largestVisibleMedia();
     if (media) {
       const src =
@@ -260,6 +306,55 @@
       }
     }
     toast("No downloadable media found here. Open the video/photo first.");
+  }
+
+
+  // Profile grids on FB/VK: centered button on each video thumbnail.
+  // Click fetches the video page and extracts its direct mp4.
+  async function downloadFromLink(href) {
+    const site = IS_FB ? "fb" : IS_VK ? "vk" : "media";
+    const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-");
+    toast("Finding video file…");
+    try {
+      const res = await fetch(href, { credentials: "include" });
+      const html = await res.text();
+      const urls = embeddedMediaUrls(html);
+      if (urls.length) {
+        if (sendDownload([{ url: urls[0], filename: `${site}_${stamp}.mp4` }])) {
+          toast("Downloading video…");
+          return;
+        }
+      }
+    } catch (e) {
+      console.warn("[Media Saver] link fetch failed", e);
+    }
+    toast("Could not get the video file. Open it and use the round button.");
+  }
+
+  function decorateGridGeneric() {
+    const selector = IS_FB
+      ? 'a[href*="/reel/"], a[href*="/watch"], a[href*="/videos/"]'
+      : 'a[href*="/clip"], a[href*="/video"]';
+    document.querySelectorAll(selector).forEach((link) => {
+      if (link.dataset.igms) return;
+      const img = link.querySelector("img");
+      if (!img) return;
+      const r = link.getBoundingClientRect();
+      if (r.width < 100 || r.height < 100) return;
+      link.dataset.igms = "1";
+      if (getComputedStyle(link).position === "static") {
+        link.style.position = "relative";
+      }
+      const href = link.href;
+      const btn = makeOverlayButton(() => downloadFromLink(href));
+      btn.style.width = "44px";
+      btn.style.height = "44px";
+      btn.style.top = "50%";
+      btn.style.right = "auto";
+      btn.style.left = "50%";
+      btn.style.transform = "translate(-50%, -50%)";
+      link.appendChild(btn);
+    });
   }
 
   // ---------- button injection ----------
@@ -547,8 +642,13 @@
 
   function scan() {
     try {
-      decorateMedia();
-      decorateStory();
+      if (IS_IG) {
+        decorateMedia();
+        decorateStory();
+      } else {
+        decorateFloating();
+        decorateGridGeneric();
+      }
     } catch (e) {
       console.warn("[IG Media Saver] scan error", e);
     }
