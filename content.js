@@ -1,17 +1,15 @@
 // IG Media Saver - content script
-// Adds a one-click download button to Instagram posts, Reels and Stories.
-// Media URLs are resolved through Instagram's own web API (same requests
-// the page itself makes), with a DOM fallback for images.
+// Adds a one-click download button to Instagram posts, Reels, carousels,
+// profile grids and Stories. Media URLs are resolved through Instagram's
+// own web API (same requests the page itself makes), with a DOM fallback.
 
 (() => {
   "use strict";
 
   const IG_APP_ID = "936619743392459";
-  const BTN_CLASS = "igms-download-btn";
 
   // ---------- helpers ----------
 
-  // Instagram shortcode -> numeric media id (base64 alphabet, BigInt math)
   function shortcodeToMediaId(shortcode) {
     const alphabet =
       "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
@@ -44,22 +42,17 @@
     return candidates.slice().sort((a, b) => (b.width || 0) - (a.width || 0))[0];
   }
 
-  // Ask Instagram's web API for the media info of one post/story.
   async function fetchMediaItems(mediaId) {
     const res = await fetch(
       `https://www.instagram.com/api/v1/media/${mediaId}/info/`,
-      {
-        credentials: "include",
-        headers: { "X-IG-App-ID": IG_APP_ID },
-      }
+      { credentials: "include", headers: { "X-IG-App-ID": IG_APP_ID } }
     );
     if (!res.ok) throw new Error("media info " + res.status);
     const data = await res.json();
     const item = data && data.items && data.items[0];
     if (!item) throw new Error("no media item");
 
-    const username =
-      (item.user && item.user.username) || "instagram";
+    const username = (item.user && item.user.username) || "instagram";
     const code = item.code || mediaId;
     const mediaList = item.carousel_media || [item];
 
@@ -80,15 +73,21 @@
     return out;
   }
 
-  // DOM fallback: largest image / direct video src inside a container.
   function domMediaItems(container, baseName) {
     const items = [];
     const seen = new Set();
+    const absolutize = (u) => {
+      try {
+        return new URL(u, location.href).href;
+      } catch (e) {
+        return u;
+      }
+    };
     container.querySelectorAll("video").forEach((v) => {
       const src = v.currentSrc || v.src;
       if (src && !src.startsWith("blob:") && !seen.has(src)) {
         seen.add(src);
-        items.push({ url: src, filename: `${baseName}_${items.length + 1}.mp4` });
+        items.push({ url: absolutize(src), filename: `${baseName}_${items.length + 1}.mp4` });
       }
     });
     container.querySelectorAll("img").forEach((img) => {
@@ -103,12 +102,12 @@
             url = u;
           }
         });
-        if (bestW && bestW < 320) return; // profile pics / thumbnails
+        if (bestW && bestW < 320) return;
       }
       if (url && !seen.has(url)) {
         seen.add(url);
         items.push({
-          url,
+          url: absolutize(url),
           filename: `${baseName}_${items.length + 1}.${extFromUrl(url, "jpg")}`,
         });
       }
@@ -128,19 +127,17 @@
     el.style.cssText =
       "position:fixed;left:50%;bottom:32px;transform:translateX(-50%);" +
       "background:rgba(0,0,0,.85);color:#fff;padding:10px 18px;" +
-      "border-radius:10px;font:14px sans-serif;z-index:99999";
+      "border-radius:10px;font:14px sans-serif;z-index:2147483647";
     document.body.appendChild(el);
-    setTimeout(() => el.remove(), 2200);
+    setTimeout(() => el.remove(), 2500);
   }
 
-  async function downloadPost(container) {
-    // Find the post shortcode: inside the article, or the page URL.
-    let code = shortcodeFromUrl(location.href);
-    if (container) {
-      const link = container.querySelector(
-        'a[href*="/p/"], a[href*="/reel/"]'
-      );
-      if (link) code = shortcodeFromUrl(link.getAttribute("href")) || code;
+  // codeHint: shortcode known from the clicked element (grid links etc.)
+  async function downloadPost(container, codeHint) {
+    let code = codeHint || shortcodeFromUrl(location.href);
+    if (!code && container) {
+      const link = container.querySelector('a[href*="/p/"], a[href*="/reel/"]');
+      if (link) code = shortcodeFromUrl(link.getAttribute("href"));
     }
     const storyId = storyIdFromUrl(location.href);
     const mediaId = storyId || (code && shortcodeToMediaId(code));
@@ -153,31 +150,57 @@
           return;
         }
       } catch (e) {
-        // fall through to DOM extraction
+        console.warn("[IG Media Saver] API failed, DOM fallback", e);
       }
     }
     const items = domMediaItems(container || document.body, "ig_media");
     if (sendDownload(items)) toast(`Downloading ${items.length} file(s)…`);
-    else toast("No downloadable media found on this post.");
+    else toast("No downloadable media found here.");
   }
 
   // ---------- button injection ----------
 
-  function makeButton(onClick) {
+  const DOWNLOAD_SVG =
+    '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" ' +
+    'stroke="currentColor" stroke-width="2" stroke-linecap="round" ' +
+    'stroke-linejoin="round"><path d="M12 3v12"/><path d="M6 11l6 6 6-6"/>' +
+    '<path d="M4 21h16"/></svg>';
+
+  // Button that sits in the post action bar, next to Like/Comment/Share/Save,
+  // styled like Instagram's own icon buttons. One click downloads directly.
+  function makeBarButton(onClick) {
     const btn = document.createElement("button");
-    btn.className = BTN_CLASS;
-    btn.title = "Download media (IG Media Saver)";
-    btn.innerHTML =
-      '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" ' +
-      'stroke="white" stroke-width="2.4" stroke-linecap="round" ' +
-      'stroke-linejoin="round"><path d="M12 3v12"/><path d="M6 11l6 6 6-6"/>' +
-      '<path d="M4 21h16"/></svg>';
+    btn.className = "igms-download-btn igms-bar-btn";
+    btn.title = "Download (IG Media Saver)";
+    btn.setAttribute("aria-label", "Download");
+    btn.innerHTML = DOWNLOAD_SVG;
     btn.style.cssText =
-      "position:absolute;top:12px;right:12px;z-index:50;width:40px;height:40px;" +
-      "border:none;border-radius:50%;cursor:pointer;display:flex;" +
-      "align-items:center;justify-content:center;" +
-      "background:rgba(0,0,0,.55);backdrop-filter:blur(4px)";
-    btn.addEventListener("mouseenter", () => (btn.style.background = "rgba(0,0,0,.8)"));
+      "background:none;border:none;cursor:pointer;padding:8px;margin:0;" +
+      "display:inline-flex;align-items:center;justify-content:center;" +
+      "color:inherit;line-height:0";
+    btn.addEventListener("mouseenter", () => (btn.style.opacity = "0.6"));
+    btn.addEventListener("mouseleave", () => (btn.style.opacity = "1"));
+    btn.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      onClick();
+    });
+    return btn;
+  }
+
+  // Round overlay button for grid thumbnails, Reels viewer and Stories.
+  function makeOverlayButton(onClick) {
+    const btn = document.createElement("button");
+    btn.className = "igms-download-btn";
+    btn.title = "Download (IG Media Saver)";
+    btn.innerHTML = DOWNLOAD_SVG.replace('width="24" height="24"', 'width="20" height="20"')
+      .replace('stroke="currentColor"', 'stroke="white"');
+    btn.style.cssText =
+      "position:absolute;top:10px;right:10px;z-index:2147483646;" +
+      "width:40px;height:40px;border:none;border-radius:50%;cursor:pointer;" +
+      "display:flex;align-items:center;justify-content:center;" +
+      "background:rgba(0,0,0,.55);padding:0;margin:0";
+    btn.addEventListener("mouseenter", () => (btn.style.background = "rgba(0,0,0,.85)"));
     btn.addEventListener("mouseleave", () => (btn.style.background = "rgba(0,0,0,.55)"));
     btn.addEventListener("click", (e) => {
       e.preventDefault();
@@ -187,13 +210,47 @@
     return btn;
   }
 
-  function mediaContainer(article) {
-    // Prefer the element wrapping the main image/video.
-    const media = article.querySelector("video, img[srcset]");
-    let el = media;
-    while (el && el !== article) {
+  const SAVE_LABELS = ["Save", "收藏", "保存", "Сохранить", "Remove"];
+  const ACTION_LABELS = [
+    "Like", "Comment", "Share", "Save",
+    "赞", "点赞", "评论", "分享", "收藏", "保存",
+    "Нравится", "Комментировать", "Поделиться", "Сохранить",
+  ];
+
+  function svgLabel(el) {
+    const svg = el.querySelector("svg");
+    return (svg && (svg.getAttribute("aria-label") || "")) || "";
+  }
+
+  // Locate the action bar (Like / Comment / Share ... Save) inside a post.
+  function findActionBar(article) {
+    const candidates = article.querySelectorAll("section, div");
+    let best = null;
+    let bestScore = 0;
+    candidates.forEach((el) => {
+      const buttons = [...el.querySelectorAll(":scope button")].filter(
+        (b) => b.querySelector("svg")
+      );
+      if (buttons.length < 3 || buttons.length > 8) return;
+      let score = 0;
+      buttons.forEach((b) => {
+        if (ACTION_LABELS.some((l) => svgLabel(b).includes(l))) score += 2;
+      });
       const r = el.getBoundingClientRect();
-      if (r.width > 200 && r.height > 200) {
+      if (r.height > 0 && r.height < 90 && r.width > 200) score += 1;
+      if (score > bestScore) {
+        bestScore = score;
+        best = { bar: el, buttons };
+      }
+    });
+    return bestScore >= 3 ? best : null;
+  }
+
+  function wrapperFor(mediaEl) {
+    let el = mediaEl.parentElement;
+    for (let depth = 0; el && depth < 6; depth++) {
+      const r = el.getBoundingClientRect();
+      if (r.width >= 150 && r.height >= 150) {
         if (getComputedStyle(el).position === "static") {
           el.style.position = "relative";
         }
@@ -201,58 +258,110 @@
       }
       el = el.parentElement;
     }
-    if (getComputedStyle(article).position === "static") {
-      article.style.position = "relative";
-    }
-    return article;
+    return null;
   }
 
-  function decorateArticles() {
+  function decorateMedia() {
+    // Posts (feed + post page + carousel): button in the action bar.
     document.querySelectorAll("article").forEach((article) => {
       if (article.dataset.igms) return;
-      if (!article.querySelector("video, img[srcset]")) return;
+      const found = findActionBar(article);
+      if (!found) return; // retry on next scan; overlay fallback below
       article.dataset.igms = "1";
-      const host = mediaContainer(article);
-      host.appendChild(makeButton(() => downloadPost(article)));
+      const btn = makeBarButton(() => downloadPost(article, null));
+      const saveBtn = found.buttons.find((b) =>
+        SAVE_LABELS.some((l) => svgLabel(b).includes(l))
+      );
+      if (saveBtn && saveBtn.parentElement !== found.bar) {
+        // Save sits in its own right-aligned container; put ours before it.
+        saveBtn.parentElement.parentElement.insertBefore(
+          btn, saveBtn.parentElement
+        );
+      } else if (saveBtn) {
+        found.bar.insertBefore(btn, saveBtn);
+      } else {
+        found.bar.appendChild(btn);
+      }
     });
+
+    // Large media outside articles (Reels viewer etc.): overlay button.
+    document.querySelectorAll("img, video").forEach((media) => {
+      if (media.dataset.igms) return;
+      if (media.closest("article")) return;
+      const gridLink = media.closest('a[href*="/p/"], a[href*="/reel/"]');
+      if (gridLink) return;
+      const r = media.getBoundingClientRect();
+      if (r.width < 250 || r.height < 250) return;
+      const host = wrapperFor(media);
+      if (!host || host.querySelector(":scope > .igms-download-btn")) {
+        media.dataset.igms = "1";
+        return;
+      }
+      media.dataset.igms = "1";
+      host.appendChild(makeOverlayButton(() => downloadPost(host, null)));
+    });
+
+    // Profile / explore grid thumbnails.
+    document
+      .querySelectorAll('a[href*="/p/"], a[href*="/reel/"]')
+      .forEach((link) => {
+        if (link.dataset.igms) return;
+        const img = link.querySelector("img");
+        if (!img) return;
+        const r = link.getBoundingClientRect();
+        if (r.width < 120 || r.height < 120) return;
+        if (link.closest("article")) return;
+        link.dataset.igms = "1";
+        if (getComputedStyle(link).position === "static") {
+          link.style.position = "relative";
+        }
+        const code = shortcodeFromUrl(link.getAttribute("href"));
+        const btn = makeOverlayButton(() => downloadPost(link, code));
+        btn.style.width = "34px";
+        btn.style.height = "34px";
+        link.appendChild(btn);
+      });
   }
 
   function decorateStory() {
-    if (!location.pathname.startsWith("/stories/")) return;
-    if (document.querySelector(".igms-story-btn")) return;
-    const btn = makeButton(() => downloadPost(document.body));
+    const inStory = location.pathname.startsWith("/stories/");
+    document.querySelectorAll(".igms-story-btn").forEach((b) => {
+      if (!inStory) b.remove();
+    });
+    if (!inStory || document.querySelector(".igms-story-btn")) return;
+    const btn = makeOverlayButton(() => downloadPost(document.body, null));
     btn.classList.add("igms-story-btn");
     btn.style.position = "fixed";
     btn.style.top = "70px";
     btn.style.right = "24px";
-    btn.style.zIndex = "9999";
     document.body.appendChild(btn);
   }
 
-  function cleanupStoryButton() {
-    if (location.pathname.startsWith("/stories/")) return;
-    document.querySelectorAll(".igms-story-btn").forEach((b) => b.remove());
-  }
-
   function scan() {
-    decorateArticles();
-    decorateStory();
-    cleanupStoryButton();
+    try {
+      decorateMedia();
+      decorateStory();
+    } catch (e) {
+      console.warn("[IG Media Saver] scan error", e);
+    }
   }
 
   let scanTimer = null;
   const observer = new MutationObserver(() => {
     clearTimeout(scanTimer);
-    scanTimer = setTimeout(scan, 300);
+    scanTimer = setTimeout(scan, 250);
   });
-  observer.observe(document.body, { childList: true, subtree: true });
+  if (document.body) {
+    observer.observe(document.body, { childList: true, subtree: true });
+  }
   scan();
+  setInterval(scan, 2000); // SPA navigation safety net
 
   chrome.runtime.onMessage.addListener((msg) => {
     if (msg && msg.type === "igms-download-current") {
-      const article =
-        document.querySelector("article") || document.body;
-      downloadPost(article === document.body ? null : article);
+      downloadPost(document.querySelector("article"), null);
     }
   });
+
+  console.log("[IG Media Saver] loaded");
 })();
