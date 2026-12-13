@@ -358,6 +358,30 @@
   }
 
 
+
+  // Find the video's own page URL from nearby DOM (feed posts link to
+  // /video{owner}_{id} or /clip{owner}_{id} somewhere around the player).
+  function findVideoPageUrl(video) {
+    let node = video;
+    for (let depth = 0; depth < 8 && node; depth++) {
+      const links = node.querySelectorAll
+        ? node.querySelectorAll('a[href*="video"], a[href*="clip"]')
+        : [];
+      for (const a of links) {
+        const m = a.href.match(/(video|clip)(-?\d+_\d+)/);
+        if (m) return `${location.origin}/${m[1]}${m[2]}`;
+      }
+      const dataId =
+        node.dataset &&
+        (node.dataset.videoId || node.dataset.video || node.dataset.id);
+      if (dataId && /-?\d+_\d+/.test(dataId)) {
+        return `https://vk.ru/video${dataId.match(/-?\d+_\d+/)[0]}`;
+      }
+      node = node.parentElement;
+    }
+    return null;
+  }
+
   // Per-video button on FB/VK feeds: sits on the video itself, so it is
   // always clear which video will download.
   function decorateVideoOverlays() {
@@ -372,11 +396,9 @@
         parent.style.position = "relative";
       }
       const btn = makeOverlayButton(() => {
-        const link = video.closest("a[href]") ||
-          parent.closest("a[href]");
-        const href = link && link.href;
-        if (href && /(clip|reel|video|watch)/.test(href)) {
-          downloadFromLink(href);
+        const pageUrl = findVideoPageUrl(video);
+        if (pageUrl) {
+          downloadFromLink(pageUrl);
         } else {
           downloadGeneric();
         }
@@ -384,8 +406,11 @@
       // Sit on the video frame itself, top-right corner, colorful.
       btn.style.width = "48px";
       btn.style.height = "48px";
-      btn.style.background =
-        "linear-gradient(135deg,#833ab4,#fd1d1d,#fcb045)";
+      btn.style.setProperty(
+        "background",
+        "linear-gradient(135deg,#833ab4,#fd1d1d,#fcb045)",
+        "important"
+      );
       btn.style.boxShadow = "0 3px 12px rgba(0,0,0,.55)";
       btn.style.right = "auto";
       btn.style.left =
