@@ -20,7 +20,8 @@
         "https://www.instagram.com/*",
         "https://www.facebook.com/*",
         "https://vk.com/*",
-        "https://vk.ru/*"
+        "https://vk.ru/*",
+        "https://vkvideo.ru/*"
       ],
       "run_at": "document_idle"
     }
@@ -30,7 +31,8 @@
     "https://www.instagram.com/*",
     "https://www.facebook.com/*",
     "https://vk.com/*",
-    "https://vk.ru/*"
+    "https://vk.ru/*",
+    "https://vkvideo.ru/*"
   ],
   "icons": {
     "128": "icons/icon128.png",
@@ -43,5 +45,5 @@
   "permissions": [
     "downloads"
   ],
-  "version": "2.0.0"
+  "version": "2.0.1"
 }

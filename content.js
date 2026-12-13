@@ -180,7 +180,7 @@
   const HOST = location.hostname;
   const IS_IG = HOST.includes("instagram.com");
   const IS_FB = HOST.includes("facebook.com");
-  const IS_VK = HOST.includes("vk.com") || HOST.includes("vk.ru");
+  const IS_VK = HOST.includes("vk.com") || HOST.includes("vk.ru") || HOST.includes("vkvideo.ru");
 
   function unescapeUrl(u) {
     return u.replace(/\\\//g, "/").replace(/\\u0026/g, "&").replace(/&amp;/g, "&");
