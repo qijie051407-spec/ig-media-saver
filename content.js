@@ -381,8 +381,16 @@
           downloadGeneric();
         }
       });
-      btn.style.top = "10px";
-      btn.style.right = "10px";
+      // Sit on the video frame itself, top-right corner, colorful.
+      btn.style.width = "48px";
+      btn.style.height = "48px";
+      btn.style.background =
+        "linear-gradient(135deg,#833ab4,#fd1d1d,#fcb045)";
+      btn.style.boxShadow = "0 3px 12px rgba(0,0,0,.55)";
+      btn.style.right = "auto";
+      btn.style.left =
+        video.offsetLeft + video.offsetWidth - 58 + "px";
+      btn.style.top = video.offsetTop + 10 + "px";
       parent.appendChild(btn);
     });
   }
