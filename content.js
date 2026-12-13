@@ -357,6 +357,36 @@
     });
   }
 
+
+  // Per-video button on FB/VK feeds: sits on the video itself, so it is
+  // always clear which video will download.
+  function decorateVideoOverlays() {
+    document.querySelectorAll("video").forEach((video) => {
+      if (video.dataset.igms) return;
+      const r = video.getBoundingClientRect();
+      if (r.width < 160 || r.height < 160) return;
+      const parent = video.parentElement;
+      if (!parent) return;
+      video.dataset.igms = "1";
+      if (getComputedStyle(parent).position === "static") {
+        parent.style.position = "relative";
+      }
+      const btn = makeOverlayButton(() => {
+        const link = video.closest("a[href]") ||
+          parent.closest("a[href]");
+        const href = link && link.href;
+        if (href && /(clip|reel|video|watch)/.test(href)) {
+          downloadFromLink(href);
+        } else {
+          downloadGeneric();
+        }
+      });
+      btn.style.top = "10px";
+      btn.style.right = "10px";
+      parent.appendChild(btn);
+    });
+  }
+
   // ---------- button injection ----------
 
   const DOWNLOAD_SVG =
@@ -620,7 +650,7 @@
     btn.classList.add("igms-floating-btn");
     btn.title = "Download current post (IG Media Saver)";
     btn.style.cssText +=
-      "position:fixed;top:auto;right:18px;bottom:96px;width:52px;height:52px;" +
+      "position:fixed;top:auto;right:36px;bottom:120px;width:60px;height:60px;" +
       "background:linear-gradient(135deg,#833ab4,#fd1d1d,#fcb045);" +
       "box-shadow:0 3px 12px rgba(0,0,0,.55)";
     document.body.appendChild(btn);
@@ -648,6 +678,7 @@
       } else {
         decorateFloating();
         decorateGridGeneric();
+        decorateVideoOverlays();
       }
     } catch (e) {
       console.warn("[IG Media Saver] scan error", e);
