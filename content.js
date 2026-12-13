@@ -73,16 +73,33 @@
     return out;
   }
 
+
+  function absolutize(u) {
+    try {
+      return new URL(u, location.href).href;
+    } catch (e) {
+      return u;
+    }
+  }
+
+  function bestSrcsetUrl(img) {
+    if (!img.srcset) return null;
+    let best = null;
+    let bestW = 0;
+    img.srcset.split(",").forEach((part) => {
+      const [u, w] = part.trim().split(/\s+/);
+      const width = parseInt(w) || 0;
+      if (u && width > bestW) {
+        bestW = width;
+        best = u;
+      }
+    });
+    return best;
+  }
+
   function domMediaItems(container, baseName) {
     const items = [];
     const seen = new Set();
-    const absolutize = (u) => {
-      try {
-        return new URL(u, location.href).href;
-      } catch (e) {
-        return u;
-      }
-    };
     container.querySelectorAll("video").forEach((v) => {
       const src = v.currentSrc || v.src;
       if (src && !src.startsWith("blob:") && !seen.has(src)) {
@@ -156,6 +173,93 @@
     const items = domMediaItems(container || document.body, "ig_media");
     if (sendDownload(items)) toast(`Downloading ${items.length} file(s)…`);
     else toast("No downloadable media found here.");
+  }
+
+
+  // ---------- Facebook / VK ----------
+  const HOST = location.hostname;
+  const IS_IG = HOST.includes("instagram.com");
+  const IS_FB = HOST.includes("facebook.com");
+  const IS_VK = HOST.includes("vk.com") || HOST.includes("vk.ru");
+
+  function unescapeUrl(u) {
+    return u.replace(/\\\//g, "/").replace(/\\u0026/g, "&").replace(/&amp;/g, "&");
+  }
+
+  // Search page HTML for direct media URLs embedded by FB/VK players.
+  function embeddedMediaUrls() {
+    const html = document.documentElement.innerHTML;
+    const found = [];
+    const patterns = [
+      // Facebook
+      /"browser_native_hd_url":"([^"]+)"/g,
+      /"browser_native_sd_url":"([^"]+)"/g,
+      /"playable_url_quality_hd":"([^"]+)"/g,
+      /"playable_url":"([^"]+)"/g,
+      // VK
+      /"url1080":"([^"]+)"/g,
+      /"url720":"([^"]+)"/g,
+      /"url480":"([^"]+)"/g,
+      /"url360":"([^"]+)"/g,
+      /"url240":"([^"]+)"/g,
+    ];
+    for (const re of patterns) {
+      let m;
+      while ((m = re.exec(html)) !== null) {
+        const url = unescapeUrl(m[1]);
+        if (url.startsWith("http")) found.push(url);
+      }
+      if (found.length) break; // best quality tier present wins
+    }
+    return [...new Set(found)];
+  }
+
+  function largestVisibleMedia() {
+    let best = null;
+    let bestArea = 0;
+    document.querySelectorAll("img, video").forEach((m) => {
+      const r = m.getBoundingClientRect();
+      if (r.width < 200 || r.height < 200) return;
+      const visW = Math.min(r.right, innerWidth) - Math.max(r.left, 0);
+      const visH = Math.min(r.bottom, innerHeight) - Math.max(r.top, 0);
+      const area = Math.max(0, visW) * Math.max(0, visH);
+      if (area > bestArea) {
+        bestArea = area;
+        best = m;
+      }
+    });
+    return best;
+  }
+
+  async function downloadGeneric() {
+    const site = IS_FB ? "fb" : IS_VK ? "vk" : "media";
+    const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-");
+    // 1) Embedded direct video URLs (FB/VK players).
+    const urls = embeddedMediaUrls();
+    if (urls.length) {
+      const items = urls.slice(0, 1).map((url) => ({
+        url,
+        filename: `${site}_${stamp}.mp4`,
+      }));
+      if (sendDownload(items)) toast("Downloading video…");
+      return;
+    }
+    // 2) Visible media element with a real http source.
+    const media = largestVisibleMedia();
+    if (media) {
+      const src =
+        media.tagName === "VIDEO"
+          ? media.currentSrc || media.src
+          : bestSrcsetUrl(media) || media.src;
+      if (src && src.startsWith("http")) {
+        const ext = media.tagName === "VIDEO" ? "mp4" : "jpg";
+        if (sendDownload([{ url: absolutize(src), filename: `${site}_${stamp}.${ext}` }])) {
+          toast("Downloading…");
+          return;
+        }
+      }
+    }
+    toast("No downloadable media found here. Open the video/photo first.");
   }
 
   // ---------- button injection ----------
@@ -390,6 +494,10 @@
   function decorateFloating() {
     if (document.querySelector(".igms-floating-btn")) return;
     const btn = makeOverlayButton(() => {
+      if (!IS_IG) {
+        downloadGeneric();
+        return;
+      }
       let best = null;
       let bestArea = 0;
       document.querySelectorAll("img, video").forEach((m) => {
