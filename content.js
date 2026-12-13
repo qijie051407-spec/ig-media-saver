@@ -213,7 +213,7 @@
   const SAVE_LABELS = ["Save", "收藏", "保存", "Сохранить", "Remove"];
   const ACTION_LABELS = [
     "Like", "Comment", "Share", "Save",
-    "赞", "点赞", "评论", "分享", "收藏", "保存",
+    "赞", "点赞", "评论", "分享", "收藏", "保存", "转发", "Repost",
     "Нравится", "Комментировать", "Поделиться", "Сохранить",
   ];
 
@@ -261,44 +261,58 @@
     return null;
   }
 
+  // Find every action bar on the page (feed posts may not be <article>).
+  function findActionBars() {
+    const bars = [];
+    document.querySelectorAll("section, div").forEach((el) => {
+      if (el.dataset.igmsBar) return;
+      const buttons = [...el.querySelectorAll(":scope button")].filter(
+        (b) => b.querySelector("svg") && !b.classList.contains("igms-bar-btn")
+      );
+      if (buttons.length < 3 || buttons.length > 8) return;
+      let score = 0;
+      buttons.forEach((b) => {
+        if (ACTION_LABELS.some((l) => svgLabel(b).includes(l))) score += 2;
+      });
+      const r = el.getBoundingClientRect();
+      if (r.height < 24 || r.height > 90 || r.width < 200) return;
+      score += 1;
+      if (score >= 5) bars.push({ bar: el, buttons, score, area: r.width * r.height });
+    });
+    // Keep only the smallest container per bar (drop ancestors of other bars).
+    return bars.filter(
+      (b) => !bars.some((o) => o !== b && b.bar.contains(o.bar))
+    );
+  }
+
+  // The post container around an action bar: nearest ancestor holding media.
+  function postContainerFor(bar) {
+    let el = bar.parentElement;
+    for (let depth = 0; el && depth < 8; depth++) {
+      if (el.querySelector("img, video")) return el;
+      el = el.parentElement;
+    }
+    return bar.parentElement || document.body;
+  }
+
   function decorateMedia() {
-    // Posts (feed + post page + carousel): button in the action bar.
-    document.querySelectorAll("article").forEach((article) => {
-      if (article.dataset.igms) return;
-      const found = findActionBar(article);
-      if (!found) return; // retry on next scan; overlay fallback below
-      article.dataset.igms = "1";
-      const btn = makeBarButton(() => downloadPost(article, null));
-      const saveBtn = found.buttons.find((b) =>
+    // Action-bar download button next to Save, wherever the bar is.
+    findActionBars().forEach(({ bar, buttons }) => {
+      bar.dataset.igmsBar = "1";
+      const container = postContainerFor(bar);
+      const btn = makeBarButton(() => downloadPost(container, null));
+      const saveBtn = buttons.find((b) =>
         SAVE_LABELS.some((l) => svgLabel(b).includes(l))
       );
-      if (saveBtn && saveBtn.parentElement !== found.bar) {
-        // Save sits in its own right-aligned container; put ours before it.
+      if (saveBtn && saveBtn.parentElement !== bar) {
         saveBtn.parentElement.parentElement.insertBefore(
           btn, saveBtn.parentElement
         );
       } else if (saveBtn) {
-        found.bar.insertBefore(btn, saveBtn);
+        bar.insertBefore(btn, saveBtn);
       } else {
-        found.bar.appendChild(btn);
+        bar.appendChild(btn);
       }
-    });
-
-    // Large media outside articles (Reels viewer etc.): overlay button.
-    document.querySelectorAll("img, video").forEach((media) => {
-      if (media.dataset.igms) return;
-      if (media.closest("article")) return;
-      const gridLink = media.closest('a[href*="/p/"], a[href*="/reel/"]');
-      if (gridLink) return;
-      const r = media.getBoundingClientRect();
-      if (r.width < 250 || r.height < 250) return;
-      const host = wrapperFor(media);
-      if (!host || host.querySelector(":scope > .igms-download-btn")) {
-        media.dataset.igms = "1";
-        return;
-      }
-      media.dataset.igms = "1";
-      host.appendChild(makeOverlayButton(() => downloadPost(host, null)));
     });
 
     // Profile / explore grid thumbnails.
@@ -310,7 +324,6 @@
         if (!img) return;
         const r = link.getBoundingClientRect();
         if (r.width < 120 || r.height < 120) return;
-        if (link.closest("article")) return;
         link.dataset.igms = "1";
         if (getComputedStyle(link).position === "static") {
           link.style.position = "relative";
@@ -321,6 +334,45 @@
         btn.style.height = "34px";
         link.appendChild(btn);
       });
+
+    decorateFloating();
+  }
+
+  // Guaranteed fallback: a fixed download button at bottom-right that
+  // downloads the post currently most visible on screen.
+  function decorateFloating() {
+    if (document.querySelector(".igms-floating-btn")) return;
+    const btn = makeOverlayButton(() => {
+      let best = null;
+      let bestArea = 0;
+      document.querySelectorAll("img, video").forEach((m) => {
+        const r = m.getBoundingClientRect();
+        if (r.width < 250 || r.height < 250) return;
+        const visW = Math.min(r.right, innerWidth) - Math.max(r.left, 0);
+        const visH = Math.min(r.bottom, innerHeight) - Math.max(r.top, 0);
+        const area = Math.max(0, visW) * Math.max(0, visH);
+        if (area > bestArea) {
+          bestArea = area;
+          best = m;
+        }
+      });
+      if (!best) {
+        toast("No media on screen.");
+        return;
+      }
+      let container = best;
+      for (let depth = 0; container && depth < 8; depth++) {
+        if (container.querySelector && container.querySelector('a[href*="/p/"], a[href*="/reel/"]')) break;
+        container = container.parentElement;
+      }
+      downloadPost(container || best.parentElement || document.body, null);
+    });
+    btn.classList.add("igms-floating-btn");
+    btn.title = "Download current post (IG Media Saver)";
+    btn.style.cssText +=
+      "position:fixed;top:auto;right:18px;bottom:18px;width:48px;height:48px;" +
+      "background:rgba(20,20,20,.85);box-shadow:0 2px 10px rgba(0,0,0,.5)";
+    document.body.appendChild(btn);
   }
 
   function decorateStory() {
