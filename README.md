@@ -15,12 +15,12 @@ and videos** — in the highest available quality, originals untouched.
 
 ## Features
 
-- Download button on every post, Reel, Story and VK clip
-- Carousels: one click saves the whole set
-- VK: downloads exactly the clip you are watching, never a recommended one
+- Download buttons on Instagram posts, Reels grid thumbnails, Stories and VK clips
+- Save an entire carousel in one click, up to 20 files per batch
+- VK checks the owner and video ID before choosing an allowed media URL. If it cannot verify the clip, the download stops.
 - Highest available resolution via Instagram's own web API
 - Keyboard shortcut: Ctrl+Shift+D (Cmd+Shift+D on Mac)
-- Files named `ig_<username>_<post>_<n>.jpg/mp4`, `vk_<date>.mp4`
+- Files named `ig_<username>_<post>_<n>.jpg/mp4`, `vk_clip<owner>_<id>.mp4` or `vk_video<owner>_<id>.mp4`
 - No data collection, no accounts, runs locally in your browser
 
 ## Install (developer mode, free)
@@ -47,8 +47,10 @@ reload (↻) button on `chrome://extensions` and refresh the page.
 更新：把新版解压覆盖旧文件夹，再到 `chrome://extensions` 点 ↻ 刷新，
 然后刷新网页。
 
-短视频点按钮下视频，轮播图点一次整套都下下来，快拍右上角也有按钮。
-VK 点开短视频，点右下角彩色圆钮，下的是你正在看的这条。
+Instagram 个人主页的帖子和 Reels 栏都可以点击封面中央的下载按钮。轮播图支持整组下载，每批最多 20 个文件。快拍按钮在右上角。
+
+VK 可以点击卡片上的下载按钮，也可以打开短视频后点右下角的彩色圆钮。插件会核对发布者和视频编号，无法确认时会停止下载。
+
 快捷键 Ctrl+Shift+D 下载当前帖子。
 
 ## Note

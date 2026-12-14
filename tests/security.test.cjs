@@ -141,7 +141,7 @@ function page(href, media = [photo], gridHref) {
     requests.push({ url, options });
     const carousel_media = media.map(({ url }) => ({ image_versions2: { candidates: [{ url }] } }));
     return { ok: true, json: async () => ({ items: [{ code: "AB", carousel_media }] }),
-      text: async () => JSON.stringify({ mp4_720: clip.url }) };
+      text: async () => JSON.stringify({ owner_id: -1, id: 2, files: { mp4_720: clip.url } }) };
   };
   vm.runInNewContext(read("content.js").toString(), {
     document, location, chrome: { runtime }, fetch, URL, URLSearchParams,

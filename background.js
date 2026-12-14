@@ -28,7 +28,8 @@ function mediaUrl(value, site) {
     const host = url.hostname;
     const allowed = site === "ig"
       ? host.endsWith(".cdninstagram.com") || host.endsWith(".fbcdn.net")
-      : host.endsWith(".vkuservideo.net") || /^vkvd\d+\.okcdn\.ru$/.test(host);
+      : host.endsWith(".vkuservideo.net") || host.endsWith(".vkuser.net") ||
+        /^vkvd\d+(?:-\d+)?\.(?:okcdn\.ru|mycdn\.me)$/.test(host);
     return allowed ? url.href : null;
   } catch {
     return null;
@@ -39,7 +40,7 @@ function validFilename(name, site) {
   if (typeof name !== "string" || name.length > 180 || name.includes("..")) return false;
   return site === "ig"
     ? /^ig_[A-Za-z0-9_.-]+_\d+\.(?:jpg|jpeg|png|webp|mp4)$/.test(name)
-    : /^vk_\d{4}(?:-\d{2}){5}\.mp4$/.test(name);
+    : /^vk_(?:\d{4}(?:-\d{2}){5}|(?:clip|video)-?\d+_\d+)\.mp4$/.test(name);
 }
 
 chrome.runtime.onMessage.addListener((msg, sender, respond) => {
@@ -55,7 +56,15 @@ chrome.runtime.onMessage.addListener((msg, sender, respond) => {
   }
   const downloads = [];
   for (const item of msg.items) {
-    const url = mediaUrl(item?.url, site);
+    // Alternate qualities are for one VK video, not additional downloads.
+    // Apply the same policy to every candidate before selecting the first match.
+    let url = mediaUrl(item?.url, site);
+    if (!url && site === "vk" && Array.isArray(item?.alternatives)) {
+      for (const candidate of item.alternatives.slice(0, 31)) {
+        url = mediaUrl(candidate, site);
+        if (url) break;
+      }
+    }
     if (!url || !validFilename(item.filename, site)) {
       respond({ error: url ? "filename" : "source" });
       return;

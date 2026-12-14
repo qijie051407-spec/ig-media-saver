@@ -29,9 +29,23 @@
     return id.toString();
   }
 
+  const IG_LINKS = 'a[href*="/p/"], a[href*="/reel/"], a[href*="/reels/"], a[href*="/tv/"]';
+  const IG_NAV = 'nav, header, [role="navigation"], [role="tablist"], [role="tab"]';
+
+  function igPost(href) {
+    if (!href) return null;
+    try {
+      const url = new URL(href, location.href);
+      if (url.origin !== "https://www.instagram.com" || url.protocol !== "https:") return null;
+      const match = url.pathname.match(/^\/(?:[\w.]+\/)?(p|reels?|tv)\/([\w-]{1,32})\/?$/);
+      return match && { code: match[2], reel: match[1] !== "p" };
+    } catch {
+      return null;
+    }
+  }
+
   function shortcodeFromUrl(url) {
-    const m = (url || "").match(/\/(?:p|reel|reels|tv)\/([A-Za-z0-9_-]+)/);
-    return m ? m[1] : null;
+    return igPost(url)?.code || null;
   }
 
   function storyIdFromUrl(url) {
@@ -49,7 +63,7 @@
     return candidates.slice().sort((a, b) => (b.width || 0) - (a.width || 0))[0];
   }
 
-  async function fetchMediaItems(mediaId) {
+  async function fetchMediaItems(mediaId, { videoOnly = false, expectedCode } = {}) {
     const res = await fetch(
       `https://www.instagram.com/api/v1/media/${mediaId}/info/`,
       { mode: "same-origin", credentials: "same-origin", redirect: "error",
@@ -59,6 +73,8 @@
     const data = await res.json();
     const item = data && data.items && data.items[0];
     if (!item) throw new Error("no media item");
+    if (expectedCode && item.code && item.code !== expectedCode) throw new Error("different reel");
+    if (videoOnly && typeof item.pk === "string" && item.pk !== mediaId) throw new Error("different reel");
 
     const username = (item.user && item.user.username) || "instagram";
     const code = item.code || mediaId;
@@ -70,9 +86,10 @@
       const image = bestCandidate(
         media.image_versions2 && media.image_versions2.candidates
       );
-      const picked = video || image;
+      const picked = video || (!videoOnly && image);
       if (!picked || !picked.url) return;
       const ext = extFromUrl(picked.url, video ? "mp4" : "jpg");
+      if (videoOnly && ext !== "mp4") return;
       out.push({
         url: picked.url,
         filename: `ig_${username}_${code}_${i + 1}.${ext}`,
@@ -140,39 +157,48 @@
     return items;
   }
 
+  function requestDownload(items) {
+    return new Promise(resolve => {
+      try {
+        chrome.runtime.sendMessage({ type: "igms-download", items }, reply => {
+          resolve(chrome.runtime.lastError ? null : reply);
+        });
+      } catch {
+        resolve(null);
+      }
+    });
+  }
+
+  function showDownloadResult(reply, count) {
+    if (!reply) {
+      toast("Download unavailable. Refresh the page and retry.");
+    } else if (reply.error === "limit") {
+      toast("Maximum 20 files. Open a single post and try again.");
+    } else if (reply.error === "source") {
+      toast("Download blocked. Unsupported media source.");
+    } else if (reply.error === "filename") {
+      toast("Download blocked. Invalid media filename.");
+    } else if (reply.error || !reply.started) {
+      toast("Could not start download.");
+    } else if (reply.started !== count) {
+      toast(`Started ${reply.started} of ${count} downloads.`);
+    } else {
+      toast(`Downloading ${reply.started} file(s)…`);
+    }
+  }
+
   function sendDownload(items) {
     if (!items.length) return false;
-    const limitMessage = "Maximum 20 files. Open a single post and try again.";
     if (items.length > 20) {
-      toast(limitMessage);
+      showDownloadResult({ error: "limit" }, items.length);
       return true;
     }
     // A rejection is final. Do not retry with a broader DOM selection.
-    try {
-      chrome.runtime.sendMessage({ type: "igms-download", items }, (reply) => {
-        if (chrome.runtime.lastError || !reply) {
-          toast("Download unavailable. Refresh the page and retry.");
-        } else if (reply.error === "limit") {
-          toast(limitMessage);
-        } else if (reply.error === "source") {
-          toast("Download blocked. Unsupported media source.");
-        } else if (reply.error === "filename") {
-          toast("Download blocked. Invalid media filename.");
-        } else if (reply.error || !reply.started) {
-          toast("Could not start download.");
-        } else if (reply.started !== items.length) {
-          toast(`Started ${reply.started} of ${items.length} downloads.`);
-        } else {
-          toast(`Downloading ${reply.started} file(s)…`);
-        }
-      });
-    } catch {
-      toast("Download unavailable. Refresh the page and retry.");
-    }
+    requestDownload(items).then(reply => showDownloadResult(reply, items.length));
     return true;
   }
 
-  function toast(text) {
+  function toast(text, duration = 2500) {
     const el = document.createElement("div");
     el.textContent = text;
     el.style.cssText =
@@ -180,17 +206,18 @@
       "background:rgba(0,0,0,.85);color:#fff;padding:10px 18px;" +
       "border-radius:10px;font:14px sans-serif;z-index:2147483647";
     document.body.appendChild(el);
-    setTimeout(() => el.remove(), 2500);
+    setTimeout(() => el.remove(), duration);
+    return el;
   }
 
   // codeHint: shortcode known from the clicked element (grid links etc.)
   async function downloadPost(container, codeHint) {
     let code = codeHint || shortcodeFromUrl(location.href);
     if (!code && container) {
-      const link = container.querySelector('a[href*="/p/"], a[href*="/reel/"]');
+      const link = container.querySelector(IG_LINKS);
       if (link) code = shortcodeFromUrl(link.getAttribute("href"));
     }
-    const storyId = storyIdFromUrl(location.href);
+    const storyId = codeHint ? null : storyIdFromUrl(location.href);
     const mediaId = storyId || (code && shortcodeToMediaId(code));
 
     if (mediaId) {
@@ -286,24 +313,110 @@
   }
 
 
-  // The clip being watched: id may be in the path (/clip123_456) or
-  // hidden in the z parameter of the modal player URL
-  // (/clips/search?...&z=clip/.../123_456). Returns its own page URL.
-  function currentVkVideoPageUrl() {
-    const path = location.pathname.match(/(video|clip)(-?\d+_\d+)/);
-    if (path) return `${location.origin}/${path[1]}${path[2]}`;
-    // Modal player: z=clip/<token>/<owner>_<id>?tracker=...
-    // The id is a whole path segment; tokens contain digits too,
-    // so only accept a segment that is exactly digits_digits.
-    const z = new URLSearchParams(location.search).get("z") || "";
-    let decoded = z;
-    try { decoded = decodeURIComponent(z); } catch (e) {}
-    const seg = decoded.split(/[/?]/).find((s) => /^-?\d+_\d+$/.test(s));
-    if (seg) {
-      const kind = decoded.startsWith("video") ? "video" : "clip";
-      return `${location.origin}/${kind}${seg}`;
+  // Resolve the card, including a modal link. A modal overrides the page behind it.
+  function vkTarget(href) {
+    try {
+      const page = new URL(href, location.href);
+      if (!VK_ORIGINS.has(page.origin) || page.protocol !== "https:" ||
+          page.username || page.password) return null;
+      let modal = page.searchParams.get("z") || "";
+      if (modal.includes("%")) modal = decodeURIComponent(modal);
+      const path = modal ? modal.split(/[?#]/)[0].replace(/^\/?/, "/") : page.pathname;
+      const direct = path.match(/^\/(clip|video)(-?\d+_\d+)(?:\/|$)/);
+      const nested = path.match(/^\/(clip|video)s?\/(?:[^/]+\/)*?(-?\d+_\d+)\/?$/);
+      const match = direct || nested;
+      if (!match) return null;
+      const [, kind, id] = match;
+      return { id, kind, href: location.origin + "/" + kind + id };
+    } catch {
+      return null;
     }
-    return null;
+  }
+
+  function currentVkVideoPageUrl() {
+    return vkTarget(location.href)?.href;
+  }
+
+  // Check both parts: different owners may publish different videos with the same id.
+  function vkIdentity(record, id) {
+    if (!record) return null;
+    const [owner, video] = id.split("_");
+    const oid = record.owner_id ?? record.ownerId ?? record.oid;
+    const vid = record.video_id ?? record.videoId ?? record.vid ?? record.id ?? record.vkid;
+    if (oid != null && String(oid) !== owner) return false;
+    if (vid != null && String(vid) !== video && String(vid) !== id) return false;
+    const full = [record.video, record.full_id, record.vkid, vid]
+      .filter(value => /^-?\d+_\d+$/.test(value));
+    if (full.length) return full.every(value => String(value) === id);
+    return oid != null && vid != null ? true : null;
+  }
+
+  // Follow only known media fields. Never inherit an ID into a recommendations list.
+  function vkMedia(record, id) {
+    const candidates = [];
+    function inspect(item, matched, depth) {
+      if (!item || typeof item !== "object" || depth > 4) return;
+      const own = vkIdentity(item, id);
+      if (own === false) return;
+      const verified = own === true || matched;
+      if (verified) {
+        for (const [key, url] of Object.entries(item)) {
+          const quality = /^(?:mp4_|url|cache)(\d{3,4})$/.exec(key);
+          if (!quality || typeof url !== "string") continue;
+          const src = unescapeUrl(url).replace(/^\/\//, "https://");
+          if (src.startsWith("https://")) candidates.push({ src, height: Number(quality[1]) });
+        }
+      }
+      inspect(item.files, verified, depth + 1);
+      inspect(item.player, verified, depth + 1);
+      if (Array.isArray(item.params)) {
+        for (const param of item.params) inspect(param, verified && item.params.length === 1, depth + 1);
+      }
+    }
+    const meta = vkIdentity(record.mvData, id);
+    if (meta === false) return [];
+    inspect(record, false, 0);
+    if (meta === true) inspect(record.player, true, 0);
+    return candidates;
+  }
+
+  // Parse individual JSON records, not the first URL in a page of unrelated clips.
+  // Track braces outside JSON strings, including nested files and player.params.
+  function vkHtmlMedia(html, id) {
+    const [owner, video] = id.split("_");
+    if (!html.includes(owner) || !html.includes(video) || !/(?:mp4_|url|cache)\d{3,4}/.test(html)) {
+      return [];
+    }
+    const stack = [];
+    const candidates = [];
+    const source = html.replace(/&quot;/g, '"');
+    for (const token of source.matchAll(/"(?:\\.|[^"\\])*"|[{}]/g)) {
+      const value = token[0];
+      if (value === "{") {
+        stack.push({ start: token.index, media: false });
+      } else if (value === "}") {
+        const obj = stack.pop();
+        if (!obj?.media) continue;
+        const json = source.slice(obj.start, token.index + 1);
+        if (!json.includes(video) || !json.includes(owner)) continue;
+        try {
+          for (const found of vkMedia(JSON.parse(json), id)) candidates.push(found);
+        } catch { /* JavaScript wrappers are not JSON. */ }
+      } else if (/^"(?:mp4_|url|cache)\d{3,4}"$/.test(value)) {
+        for (const obj of stack.slice(-4)) obj.media = true;
+      }
+    }
+    return candidates;
+  }
+
+  // The list sometimes already has the full record while the detail page
+  // contains only a JS shell. Never use a nearby card's video or network URL.
+  function vkLoadedMedia(id) {
+    const candidates = [];
+    for (const script of document.querySelectorAll("script:not([src])")) {
+      for (const found of vkHtmlMedia(script.textContent || "", id)) candidates.push(found);
+    }
+    return candidates;
   }
 
   async function downloadGeneric() {
@@ -368,34 +481,79 @@
   }
 
 
-  // Profile grids on FB/VK: centered button on each video thumbnail.
-  // Click fetches the video page and extracts its direct mp4.
+  // Some VK detail pages contain only the app shell. Request that exact
+  // video's player metadata in the current site's session in that case.
+  async function vkPlayerMedia(id) {
+    const res = await fetch(location.origin + "/al_video.php", {
+      method: "POST", mode: "same-origin", credentials: "same-origin", redirect: "error",
+      headers: { "X-Requested-With": "XMLHttpRequest" },
+      body: new URLSearchParams({ act: "show", al: "1", video: id }),
+    });
+    if (!res.ok) return [];
+    const data = JSON.parse((await res.text()).replace(/^\s*<!--/, ""));
+    const [code, parts] = data.payload || [];
+    if (String(code) !== "0" || !Array.isArray(parts)) return [];
+    const options = parts[parts.length - 1];
+    return options?.player ? vkMedia(options, id) : [];
+  }
+
+  async function vkDetailMedia(target) {
+    const res = await fetch(target.href, {
+      mode: "same-origin", credentials: "same-origin", redirect: "error",
+    });
+    return res.ok ? vkHtmlMedia(await res.text(), target.id) : [];
+  }
+
   async function downloadFromLink(href) {
-    const site = IS_FB ? "fb" : IS_VK ? "vk" : "media";
-    const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-");
-    toast("Finding video file…");
-    try {
-      const page = new URL(href);
-      if (!IS_VK || !VK_ORIGINS.has(page.origin) || page.username || page.password ||
-          !/^\/(?:video|clip)-?\d+_\d+\/?$/.test(page.pathname)) {
-        toast("Open the video on a supported VK page first.");
+    const target = IS_VK && vkTarget(href);
+    if (!target) {
+      toast("无法识别这张卡片，请打开短视频后再下载。");
+      return;
+    }
+    const progress = toast("正在查找 " + target.kind + target.id + " …");
+    const filename = "vk_" + target.kind + target.id + ".mp4";
+    const tried = new Set();
+    const blocked = new Set();
+    for (const lookup of [
+      () => vkDetailMedia(target),
+      () => vkLoadedMedia(target.id),
+      () => vkPlayerMedia(target.id),
+    ]) {
+      let candidates;
+      try { candidates = await lookup(); } catch { continue; }
+      const urls = [];
+      for (const { src } of candidates.sort((a, b) => b.height - a.height)) {
+        if (tried.has(src)) continue;
+        tried.add(src);
+        urls.push(src);
+        if (urls.length === 32) break;
+      }
+      if (!urls.length) continue;
+      const [url, ...alternatives] = urls;
+      const reply = await requestDownload([{ url, alternatives, filename }]);
+      // Only a source rejection guarantees that no download has been started.
+      if (reply?.error !== "source") {
+        progress.remove?.();
+        showDownloadResult(reply, 1);
         return;
       }
-      const res = await fetch(page.href, { credentials: "include", redirect: "error" });
-      if (!res.ok) throw new Error("Video page unavailable");
-      const html = await res.text();
-      const urls = embeddedMediaUrls(html);
-      if (urls.length && sendDownload([{ url: urls[0], filename: `${site}_${stamp}.mp4` }])) return;
-    } catch (e) {
-      console.warn("[Media Saver] link fetch failed");
+      for (const src of urls) {
+        try { blocked.add(new URL(src).hostname); } catch { /* malformed URL */ }
+      }
     }
-    toast("Could not get the video file. Open it and use the round button.");
+    progress.remove?.();
+    if (blocked.size) {
+      // Never show signed query parameters, full media paths or credentials.
+      toast("VK 下载被拦截，未通过校验的域名为 " + [...blocked].slice(0, 3).join("、"), 10000);
+    } else {
+      toast("无法确认 " + target.kind + target.id + " 的 MP4 地址，已停止下载。");
+    }
   }
 
   function decorateGridGeneric() {
     const selector = IS_FB
       ? 'a[href*="/reel/"], a[href*="/watch"], a[href*="/videos/"]'
-      : 'a[href*="/clip"], a[href*="/video"]';
+      : 'a[href*="/clip"], a[href*="/video"], a[href*="z=clip"], a[href*="z=video"]';
     document.querySelectorAll(selector).forEach((link) => {
       if (link.dataset.igms) return;
       const img = link.querySelector("img");
@@ -406,8 +564,8 @@
       if (getComputedStyle(link).position === "static") {
         link.style.position = "relative";
       }
-      const href = link.href;
-      const btn = makeOverlayButton(() => downloadFromLink(href));
+      // VK recycles the same anchor for a different card when scrolling.
+      const btn = makeOverlayButton(() => downloadFromLink(link.href));
       btn.style.width = "44px";
       btn.style.height = "44px";
       btn.style.top = "50%";
@@ -424,25 +582,27 @@
   // that contains exactly one distinct video id; a feed-level container
   // holds many videos and picking the first would download the wrong one.
   function findVideoPageUrl(video) {
-    // On a clip/video page, the URL itself is the video being watched;
-    // the page also links recommended videos, never pick from those.
-    const own = currentVkVideoPageUrl();
-    if (own) return own;
+    // A card can belong to a different video than the open page.
     let node = video;
     for (let depth = 0; depth < 6 && node; depth++) {
       const ids = new Map();
+      const anchor = node.closest?.("a[href]");
+      const card = anchor && vkTarget(anchor.href);
+      if (card) ids.set(card.id, card.kind);
+      if (node.querySelectorAll?.("video").length > 1) return null;
       const links = node.querySelectorAll
         ? node.querySelectorAll('a[href*="video"], a[href*="clip"]')
         : [];
       links.forEach((a) => {
-        const m = a.href.match(/(video|clip)(-?\d+_\d+)/);
-        if (m) ids.set(m[2], m[1]);
+        const target = vkTarget(a.href);
+        if (target) ids.set(target.id, target.kind);
       });
       const dataId =
         node.dataset &&
         (node.dataset.videoId || node.dataset.video || node.dataset.id);
-      if (dataId && /-?\d+_\d+/.test(dataId)) {
-        ids.set(dataId.match(/-?\d+_\d+/)[0], "video");
+      const data = dataId?.match(/^(clip|video)?(-?\d+_\d+)$/);
+      if (data && !ids.has(data[2])) {
+        ids.set(data[2], data[1] || "video");
       }
       if (ids.size === 1) {
         const [[id, kind]] = [...ids.entries()];
@@ -451,7 +611,7 @@
       if (ids.size > 1) return null;
       node = node.parentElement;
     }
-    return null;
+    return document.querySelectorAll("video").length === 1 ? currentVkVideoPageUrl() : null;
   }
 
   // Per-video button on FB/VK feeds: sits on the video itself, so it is
@@ -565,6 +725,13 @@
     );
   }
 
+  // The profile tab strip has a "Saved" icon too. It is not a post toolbar.
+  function isProfileTabs(el) {
+    return !!(el.closest(IG_NAV) || el.querySelector(
+      '[role="tab"], a[href$="/saved/"], a[href$="/tagged/"], a[href$="/reels/"]'
+    ));
+  }
+
   // Locate the action bar (Like / Comment / Share ... Save) inside a post.
   function findActionBar(article) {
     const candidates = article.querySelectorAll("section, div");
@@ -608,7 +775,7 @@
   function findActionBars() {
     const bars = [];
     document.querySelectorAll("section, div").forEach((el) => {
-      if (el.dataset.igmsBar) return;
+      if (el.dataset.igmsBar || el.querySelector(".igms-bar-btn")) return;
       const buttons = [...el.querySelectorAll(":scope button")].filter(
         (b) => b.querySelector("svg") && !b.classList.contains("igms-bar-btn")
       );
@@ -620,7 +787,7 @@
       const r = el.getBoundingClientRect();
       if (r.height < 24 || r.height > 90 || r.width < 200) return;
       score += 1;
-      if (score >= 5) bars.push({ bar: el, buttons, score, area: r.width * r.height });
+      if (score >= 5 && !isProfileTabs(el)) bars.push({ bar: el, buttons, score, area: r.width * r.height });
     });
     // Keep only the smallest container per bar (drop ancestors of other bars).
     return bars.filter(
@@ -646,7 +813,7 @@
       if (!SAVE_LABELS.some((l) => label.includes(l))) return;
       const control =
         svg.closest('button, [role="button"], a') || svg.parentElement;
-      if (!control || control.dataset.igmsAnchor) return;
+      if (!control || control.dataset.igmsAnchor || control.closest(IG_NAV)) return;
       // The bar is the widest short ancestor of the Save control.
       let bar = control.parentElement;
       for (let depth = 0; bar && depth < 6; depth++) {
@@ -654,7 +821,11 @@
         if (r.width > 200 && r.height >= 24 && r.height <= 90) break;
         bar = bar.parentElement;
       }
-      if (!bar) return;
+      if (!bar || isProfileTabs(bar)) return;
+      // Outside an article insist on an actual post action next to Save.
+      if (!bar.closest("article") && ![...bar.querySelectorAll("svg")].some(icon =>
+        /^(Like|Unlike|Comment|Share|Send|赞|点赞|取消赞|评论|分享|转发|Нравится|Комментировать|Поделиться)$/i.test(svgLabel(icon))
+      )) return;
       if (bar.querySelector(".igms-bar-btn")) {
         control.dataset.igmsAnchor = "1";
         return;
@@ -670,6 +841,125 @@
         bar.insertBefore(btn, control);
       }
     });
+  }
+
+  const gridButtons = new Map();
+  const COVER = 'img, video, [style*="background-image"], [style*="background: url"]';
+
+  function onReelsGrid() {
+    return /^\/[\w.]+\/reels\/?$/.test(location.pathname);
+  }
+
+  // Some Reels covers are CSS backgrounds with no anchor. Only use identifiers
+  // from that card. Never fall back to the first reel elsewhere on the page.
+  function reelCoverId(card, cover) {
+    for (const el of [card, cover]) {
+      const id = el?.dataset.mediaId?.match(/^(\d{1,32})(?:_\d+)?$/);
+      if (id) return id[1];
+      const code = el?.dataset.shortcode;
+      if (code && /^[\w-]{1,32}$/.test(code)) return shortcodeToMediaId(code);
+    }
+    if (!cover) return null;
+    const src = cover.currentSrc || cover.src || cover.poster ||
+      getComputedStyle(cover).backgroundImage.match(/url\(["']?([^"')]+)/)?.[1];
+    if (!src) return null;
+    try {
+      const url = new URL(src, location.href);
+      if (!url.hostname.endsWith(".cdninstagram.com") && !url.hostname.endsWith(".fbcdn.net")) return null;
+      const key = url.searchParams.get("ig_cache_key")?.split(".")[0];
+      if (!key || key.length > 64) return null;
+      const id = atob(key.replace(/-/g, "+").replace(/_/g, "/"));
+      return /^\d{1,32}$/.test(id) ? id : null;
+    } catch { return null; }
+  }
+
+  async function downloadGridCard(card) {
+    const post = igPost(card.getAttribute("href"));
+    if (!onReelsGrid() && !post?.reel) {
+      if (post) return downloadPost(card, post.code);
+      toast("帖子已切换，请重新点击。");
+      return;
+    }
+    const cover = card.matches(COVER) ? card : card.querySelector(COVER);
+    const id = post ? shortcodeToMediaId(post.code) : reelCoverId(card, cover);
+    const video = card.querySelector("video");
+    const src = video?.currentSrc || video?.src;
+    if (id) {
+      try {
+        const items = await fetchMediaItems(id, { videoOnly: true, expectedCode: post?.code });
+        if (sendDownload(items)) return;
+      } catch { /* The same card may have a playable MP4. */ }
+    }
+    if (src && /^https:\/\/[^?#]+\.mp4(?:[?#]|$)/i.test(src) && !/[?&]byte(?:start|end)=/i.test(src)) {
+      sendDownload([{ url: src, filename: "ig_media_1.mp4" }]);
+      return;
+    }
+    toast("未找到这条短视频的 MP4，请打开该视频后再试。");
+  }
+
+  function decorateInstagramGrid() {
+    const reels = onReelsGrid();
+    const cards = new Map();
+    const centers = new Set();
+    function largeEnough(el) {
+      const r = el.getBoundingClientRect();
+      return r.width >= 90 && r.height >= 90;
+    }
+    function addCard(card, cover) {
+      if (card.closest(IG_NAV) || card.closest('[role="dialog"]')) return;
+      // An anchor may use display:contents or simply overlay its sibling cover.
+      let host = card;
+      if (!largeEnough(host)) {
+        host = cover?.parentElement;
+        if (!host || !largeEnough(host)) host = card.parentElement;
+        if (!host || !largeEnough(host) || host.querySelectorAll(IG_LINKS).length > 1) return;
+      }
+      // Transparent links sometimes overlay a separate thumbnail. The link
+      // gets first choice, and a second cover at the same center adds nothing.
+      const box = host.getBoundingClientRect();
+      const center = Math.round(box.left + box.width / 2) + "," + Math.round(box.top + box.height / 2);
+      if (centers.has(center)) return;
+      centers.add(center);
+      cards.set(host, card);
+    }
+    document.querySelectorAll(IG_LINKS).forEach(link => {
+      const post = igPost(link.getAttribute("href"));
+      if (!post) return;
+      const cover = link.querySelector(COVER);
+      if (cover || reels) addCard(link, cover);
+    });
+    if (reels) {
+      document.querySelectorAll(':is(main, [role="main"]) :is(' + COVER + ', [data-media-id])').forEach(cover => {
+        if (!largeEnough(cover) || cover.closest('a[href], header, nav, [role="dialog"]')) return;
+        const card = cover.closest('[role="link"], [role="button"], [data-media-id], [data-shortcode]') ||
+          (cover.matches("img, video") ? cover.parentElement : cover);
+        if (!card || card.querySelector(IG_LINKS) || card.querySelectorAll("img").length > 1) return;
+        const r = cover.getBoundingClientRect();
+        if (r.height < r.width * 1.1) return;
+        addCard(card, cover);
+      });
+    }
+    // Reconcile on tab changes and virtualized grid updates. Keep the button
+    // while the same node is reused, and read its current link at click time.
+    for (const [host, entry] of gridButtons) {
+      if (cards.get(host) !== entry.card || entry.btn.parentElement !== host) {
+        entry.btn.remove();
+        gridButtons.delete(host);
+      }
+    }
+    for (const [host, card] of cards) {
+      if (gridButtons.has(host)) continue;
+      if (getComputedStyle(host).position === "static") host.style.position = "relative";
+      const btn = makeOverlayButton(() => downloadGridCard(card));
+      btn.classList.add("igms-grid-btn");
+      btn.setAttribute("aria-label", "下载这条内容");
+      Object.assign(btn.style, {
+        width: "44px", height: "44px", top: "50%", right: "auto",
+        left: "50%", transform: "translate(-50%, -50%)",
+      });
+      host.appendChild(btn);
+      gridButtons.set(host, { btn, card });
+    }
   }
 
   function decorateMedia() {
@@ -693,30 +983,7 @@
       }
     });
 
-    // Profile / explore grid thumbnails.
-    document
-      .querySelectorAll('a[href*="/p/"], a[href*="/reel/"]')
-      .forEach((link) => {
-        if (link.dataset.igms) return;
-        const img = link.querySelector("img");
-        if (!img) return;
-        const r = link.getBoundingClientRect();
-        if (r.width < 120 || r.height < 120) return;
-        link.dataset.igms = "1";
-        if (getComputedStyle(link).position === "static") {
-          link.style.position = "relative";
-        }
-        const code = shortcodeFromUrl(link.getAttribute("href"));
-        const btn = makeOverlayButton(() => downloadPost(link, code));
-        btn.style.width = "44px";
-        btn.style.height = "44px";
-        btn.style.top = "50%";
-        btn.style.right = "auto";
-        btn.style.left = "50%";
-        btn.style.transform = "translate(-50%, -50%)";
-        link.appendChild(btn);
-      });
-
+    decorateInstagramGrid();
     decorateFloating();
   }
 
