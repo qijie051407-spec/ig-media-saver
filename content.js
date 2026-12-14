@@ -258,9 +258,42 @@
     return best;
   }
 
+
+  // The clip being watched: id may be in the path (/clip123_456) or
+  // hidden in the z parameter of the modal player URL
+  // (/clips/search?...&z=clip/.../123_456). Returns its own page URL.
+  function currentVkVideoPageUrl() {
+    const path = location.pathname.match(/(video|clip)(-?\d+_\d+)/);
+    if (path) return `${location.origin}/${path[1]}${path[2]}`;
+    // Modal player: z=clip/<token>/<owner>_<id>?tracker=...
+    // The id is a whole path segment; tokens contain digits too,
+    // so only accept a segment that is exactly digits_digits.
+    const z = new URLSearchParams(location.search).get("z") || "";
+    let decoded = z;
+    try { decoded = decodeURIComponent(z); } catch (e) {}
+    const seg = decoded.split(/[/?]/).find((s) => /^-?\d+_\d+$/.test(s));
+    if (seg) {
+      const kind = decoded.startsWith("video") ? "video" : "clip";
+      return `${location.origin}/${kind}${seg}`;
+    }
+    return null;
+  }
+
   async function downloadGeneric() {
     const site = IS_FB ? "fb" : IS_VK ? "vk" : "media";
     const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-");
+    // VK modal/feed pages embed many videos; the first mp4 in the page
+    // is usually a different video. Only download the exact clip whose
+    // id is in the URL, fetched from its own page.
+    if (IS_VK) {
+      const own = currentVkVideoPageUrl();
+      if (own) { downloadFromLink(own); return; }
+      const v = largestVisibleMedia();
+      const pageUrl = v && v.tagName === "VIDEO" ? findVideoPageUrl(v) : null;
+      if (pageUrl) { downloadFromLink(pageUrl); return; }
+      toast("Open this video first, then use the round button.");
+      return;
+    }
     // 1) Direct video URLs: player data, loaded resources, any mp4 in page.
     let urls = [
       ...embeddedMediaUrls(),
@@ -365,8 +398,8 @@
   function findVideoPageUrl(video) {
     // On a clip/video page, the URL itself is the video being watched;
     // the page also links recommended videos, never pick from those.
-    const pageMatch = location.pathname.match(/(video|clip)(-?\d+_\d+)/);
-    if (pageMatch) return location.href;
+    const own = currentVkVideoPageUrl();
+    if (own) return own;
     let node = video;
     for (let depth = 0; depth < 6 && node; depth++) {
       const ids = new Map();
