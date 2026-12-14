@@ -26,12 +26,6 @@
     }
   ],
   "description": "Download Instagram posts, reels, carousels and VK clips with one click.",
-  "host_permissions": [
-    "https://www.instagram.com/*",
-    "https://vk.com/*",
-    "https://vk.ru/*",
-    "https://vkvideo.ru/*"
-  ],
   "icons": {
     "128": "icons/icon128.png",
     "16": "icons/icon16.png",
@@ -43,5 +37,5 @@
   "permissions": [
     "downloads"
   ],
-  "version": "2.4.3"
+  "version": "2.4.4"
 }

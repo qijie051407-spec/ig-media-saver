@@ -6,11 +6,18 @@
 (() => {
   "use strict";
 
+  // Public client identifier, not a session credential.
   const IG_APP_ID = "936619743392459";
+  const IS_IG = location.origin === "https://www.instagram.com";
+  const VK_ORIGINS = new Set(["https://vk.com", "https://vk.ru", "https://vkvideo.ru"]);
+  const IS_VK = VK_ORIGINS.has(location.origin);
+  if (!IS_IG && !IS_VK) return;
 
   // ---------- helpers ----------
 
   function shortcodeToMediaId(shortcode) {
+    // Avoid unbounded BigInt work on a page-supplied link.
+    if (shortcode.length > 32) return null;
     const alphabet =
       "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
     let id = 0n;
@@ -45,7 +52,8 @@
   async function fetchMediaItems(mediaId) {
     const res = await fetch(
       `https://www.instagram.com/api/v1/media/${mediaId}/info/`,
-      { credentials: "include", headers: { "X-IG-App-ID": IG_APP_ID } }
+      { mode: "same-origin", credentials: "same-origin", redirect: "error",
+        headers: { "X-IG-App-ID": IG_APP_ID } }
     );
     if (!res.ok) throw new Error("media info " + res.status);
     const data = await res.json();
@@ -134,7 +142,33 @@
 
   function sendDownload(items) {
     if (!items.length) return false;
-    chrome.runtime.sendMessage({ type: "igms-download", items });
+    const limitMessage = "Maximum 20 files. Open a single post and try again.";
+    if (items.length > 20) {
+      toast(limitMessage);
+      return true;
+    }
+    // A rejection is final. Do not retry with a broader DOM selection.
+    try {
+      chrome.runtime.sendMessage({ type: "igms-download", items }, (reply) => {
+        if (chrome.runtime.lastError || !reply) {
+          toast("Download unavailable. Refresh the page and retry.");
+        } else if (reply.error === "limit") {
+          toast(limitMessage);
+        } else if (reply.error === "source") {
+          toast("Download blocked. Unsupported media source.");
+        } else if (reply.error === "filename") {
+          toast("Download blocked. Invalid media filename.");
+        } else if (reply.error || !reply.started) {
+          toast("Could not start download.");
+        } else if (reply.started !== items.length) {
+          toast(`Started ${reply.started} of ${items.length} downloads.`);
+        } else {
+          toast(`Downloading ${reply.started} file(s)…`);
+        }
+      });
+    } catch {
+      toast("Download unavailable. Refresh the page and retry.");
+    }
     return true;
   }
 
@@ -162,25 +196,18 @@
     if (mediaId) {
       try {
         const items = await fetchMediaItems(mediaId);
-        if (sendDownload(items)) {
-          toast(`Downloading ${items.length} file(s)…`);
-          return;
-        }
+        if (sendDownload(items)) return;
       } catch (e) {
-        console.warn("[IG Media Saver] API failed, DOM fallback", e);
+        console.warn("[IG Media Saver] API failed, DOM fallback");
       }
     }
     const items = domMediaItems(container || document.body, "ig_media");
-    if (sendDownload(items)) toast(`Downloading ${items.length} file(s)…`);
-    else toast("No downloadable media found here.");
+    if (!sendDownload(items)) toast("No downloadable media found here.");
   }
 
 
   // ---------- Facebook / VK ----------
-  const HOST = location.hostname;
-  const IS_IG = HOST.includes("instagram.com");
-  const IS_FB = HOST.includes("facebook.com");
-  const IS_VK = HOST.includes("vk.com") || HOST.includes("vk.ru") || HOST.includes("vkvideo.ru");
+  const IS_FB = location.origin === "https://www.facebook.com";
 
   function unescapeUrl(u) {
     return u.replace(/\\\//g, "/").replace(/\\u0026/g, "&").replace(/&amp;/g, "&");
@@ -303,10 +330,12 @@
     if (!urls.length) {
       // SPA pages may not embed the file URL; refetch the page HTML.
       try {
-        const res = await fetch(location.href, { credentials: "include" });
+        const res = await fetch(location.href, {
+          mode: "same-origin", credentials: "same-origin", redirect: "error",
+        });
         urls = embeddedMediaUrls(await res.text());
       } catch (e) {
-        console.warn("[Media Saver] page refetch failed", e);
+        console.warn("[Media Saver] page refetch failed");
       }
     }
     if (urls.length) {
@@ -314,7 +343,7 @@
         url,
         filename: `${site}_${stamp}.mp4`,
       }));
-      if (sendDownload(items)) toast("Downloading video…");
+      sendDownload(items);
       return;
     }
     // 2) A video is on screen but no direct file found: say so instead of
@@ -332,10 +361,7 @@
           : bestSrcsetUrl(media) || media.src;
       if (src && src.startsWith("http")) {
         const ext = media.tagName === "VIDEO" ? "mp4" : "jpg";
-        if (sendDownload([{ url: absolutize(src), filename: `${site}_${stamp}.${ext}` }])) {
-          toast("Downloading…");
-          return;
-        }
+        if (sendDownload([{ url: absolutize(src), filename: `${site}_${stamp}.${ext}` }])) return;
       }
     }
     toast("No downloadable media found here. Open the video/photo first.");
@@ -349,17 +375,19 @@
     const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-");
     toast("Finding video file…");
     try {
-      const res = await fetch(href, { credentials: "include" });
+      const page = new URL(href);
+      if (!IS_VK || !VK_ORIGINS.has(page.origin) || page.username || page.password ||
+          !/^\/(?:video|clip)-?\d+_\d+\/?$/.test(page.pathname)) {
+        toast("Open the video on a supported VK page first.");
+        return;
+      }
+      const res = await fetch(page.href, { credentials: "include", redirect: "error" });
+      if (!res.ok) throw new Error("Video page unavailable");
       const html = await res.text();
       const urls = embeddedMediaUrls(html);
-      if (urls.length) {
-        if (sendDownload([{ url: urls[0], filename: `${site}_${stamp}.mp4` }])) {
-          toast("Downloading video…");
-          return;
-        }
-      }
+      if (urls.length && sendDownload([{ url: urls[0], filename: `${site}_${stamp}.mp4` }])) return;
     } catch (e) {
-      console.warn("[Media Saver] link fetch failed", e);
+      console.warn("[Media Saver] link fetch failed");
     }
     toast("Could not get the video file. Open it and use the round button.");
   }
@@ -475,6 +503,15 @@
 
   // Button that sits in the post action bar, next to Like/Comment/Share/Save,
   // styled like Instagram's own icon buttons. One click downloads directly.
+  function bindDownloadButton(btn, onClick) {
+    btn.type = "button";
+    btn.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.isTrusted) onClick();
+    });
+  }
+
   function makeBarButton(onClick) {
     const btn = document.createElement("button");
     btn.className = "igms-download-btn igms-bar-btn";
@@ -487,11 +524,7 @@
       "color:inherit;line-height:0";
     btn.addEventListener("mouseenter", () => (btn.style.opacity = "0.6"));
     btn.addEventListener("mouseleave", () => (btn.style.opacity = "1"));
-    btn.addEventListener("click", (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      onClick();
-    });
+    bindDownloadButton(btn, onClick);
     return btn;
   }
 
@@ -509,11 +542,7 @@
       "background:rgba(0,0,0,.55);padding:0;margin:0";
     btn.addEventListener("mouseenter", () => (btn.style.background = "rgba(0,0,0,.85)"));
     btn.addEventListener("mouseleave", () => (btn.style.background = "rgba(0,0,0,.55)"));
-    btn.addEventListener("click", (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      onClick();
-    });
+    bindDownloadButton(btn, onClick);
     return btn;
   }
 
@@ -758,7 +787,7 @@
         decorateVideoOverlays();
       }
     } catch (e) {
-      console.warn("[IG Media Saver] scan error", e);
+      console.warn("[IG Media Saver] scan error");
     }
   }
 
@@ -773,8 +802,9 @@
   scan();
   setInterval(scan, 2000); // SPA navigation safety net
 
-  chrome.runtime.onMessage.addListener((msg) => {
-    if (msg && msg.type === "igms-download-current") {
+  chrome.runtime.onMessage.addListener((msg, sender) => {
+    if (IS_IG && sender.id === chrome.runtime.id && !sender.tab &&
+        msg?.type === "igms-download-current") {
       downloadPost(document.querySelector("article"), null);
     }
   });

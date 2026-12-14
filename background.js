@@ -1,25 +1,81 @@
-// IG Media Saver - background service worker
-// Receives download requests from the content script and saves files
-// through chrome.downloads (avoids CORS limits of page-context fetch).
+// Keep the privileged checks here even when content.js preflights a batch.
+"use strict";
 
-chrome.runtime.onMessage.addListener((msg) => {
-  if (!msg || msg.type !== "igms-download" || !Array.isArray(msg.items)) return;
-  for (const item of msg.items) {
-    if (!item.url) continue;
-    chrome.downloads.download({
-      url: item.url,
-      filename: item.filename || undefined,
-      saveAs: false,
-    });
+const SITES = new Map([
+  ["https://www.instagram.com", "ig"],
+  ["https://vk.com", "vk"],
+  ["https://vk.ru", "vk"],
+  ["https://vkvideo.ru", "vk"],
+]);
+
+function senderSite(sender) {
+  if (sender.id !== chrome.runtime.id || sender.frameId !== 0 ||
+      !Number.isInteger(sender.tab?.id) || sender.tab.id < 0) return null;
+  try {
+    const page = new URL(sender.url);
+    if (page.protocol !== "https:" || page.origin !== sender.origin) return null;
+    return SITES.get(page.origin);
+  } catch {
+    return null;
   }
+}
+
+function mediaUrl(value, site) {
+  if (typeof value !== "string") return null;
+  try {
+    const url = new URL(value);
+    if (url.protocol !== "https:" || url.port || url.username || url.password) return null;
+    const host = url.hostname;
+    const allowed = site === "ig"
+      ? host.endsWith(".cdninstagram.com") || host.endsWith(".fbcdn.net")
+      : host.endsWith(".vkuservideo.net") || /^vkvd\d+\.okcdn\.ru$/.test(host);
+    return allowed ? url.href : null;
+  } catch {
+    return null;
+  }
+}
+
+function validFilename(name, site) {
+  if (typeof name !== "string" || name.length > 180 || name.includes("..")) return false;
+  return site === "ig"
+    ? /^ig_[A-Za-z0-9_.-]+_\d+\.(?:jpg|jpeg|png|webp|mp4)$/.test(name)
+    : /^vk_\d{4}(?:-\d{2}){5}\.mp4$/.test(name);
+}
+
+chrome.runtime.onMessage.addListener((msg, sender, respond) => {
+  if (msg?.type !== "igms-download") return;
+  const site = senderSite(sender);
+  if (!site || !Array.isArray(msg.items) || !msg.items.length) {
+    respond({ error: "invalid" });
+    return;
+  }
+  if (msg.items.length > 20) {
+    respond({ error: "limit" });
+    return;
+  }
+  const downloads = [];
+  for (const item of msg.items) {
+    const url = mediaUrl(item?.url, site);
+    if (!url || !validFilename(item.filename, site)) {
+      respond({ error: url ? "filename" : "source" });
+      return;
+    }
+    downloads.push({ url, filename: item.filename, saveAs: false });
+  }
+  // Validate the entire batch before starting any I/O. Report starts, not completion.
+  Promise.allSettled(downloads.map(async options => chrome.downloads.download(options)))
+    .then(results => respond({ started: results.filter(r => r.status === "fulfilled").length }));
+  return true;
 });
 
 chrome.commands.onCommand.addListener((command) => {
   if (command !== "download-current") return;
   chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
     const tab = tabs && tabs[0];
-    if (tab && tab.id && /instagram\.com/.test(tab.url || "")) {
-      chrome.tabs.sendMessage(tab.id, { type: "igms-download-current" });
+    if (Number.isInteger(tab?.id) && tab.id >= 0) {
+      // Only our Instagram receiver acts on this command. No tab URL access needed.
+      chrome.tabs.sendMessage(tab.id, { type: "igms-download-current" }, { frameId: 0 },
+        () => { void chrome.runtime.lastError; }); // Other sites have no receiver.
     }
   });
 });
