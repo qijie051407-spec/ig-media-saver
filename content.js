@@ -359,24 +359,31 @@
 
 
 
-  // Find the video's own page URL from nearby DOM (feed posts link to
-  // /video{owner}_{id} or /clip{owner}_{id} somewhere around the player).
+  // Find the video's own page URL from nearby DOM. Only trust a level
+  // that contains exactly one distinct video id; a feed-level container
+  // holds many videos and picking the first would download the wrong one.
   function findVideoPageUrl(video) {
     let node = video;
-    for (let depth = 0; depth < 8 && node; depth++) {
+    for (let depth = 0; depth < 6 && node; depth++) {
+      const ids = new Map();
       const links = node.querySelectorAll
         ? node.querySelectorAll('a[href*="video"], a[href*="clip"]')
         : [];
-      for (const a of links) {
+      links.forEach((a) => {
         const m = a.href.match(/(video|clip)(-?\d+_\d+)/);
-        if (m) return `${location.origin}/${m[1]}${m[2]}`;
-      }
+        if (m) ids.set(m[2], m[1]);
+      });
       const dataId =
         node.dataset &&
         (node.dataset.videoId || node.dataset.video || node.dataset.id);
       if (dataId && /-?\d+_\d+/.test(dataId)) {
-        return `https://vk.ru/video${dataId.match(/-?\d+_\d+/)[0]}`;
+        ids.set(dataId.match(/-?\d+_\d+/)[0], "video");
       }
+      if (ids.size === 1) {
+        const [[id, kind]] = [...ids.entries()];
+        return `${location.origin}/${kind}${id}`;
+      }
+      if (ids.size > 1) return null;
       node = node.parentElement;
     }
     return null;
@@ -400,7 +407,7 @@
         if (pageUrl) {
           downloadFromLink(pageUrl);
         } else {
-          downloadGeneric();
+          toast("Open this video first, then use the round button.");
         }
       });
       // Sit on the video frame itself, top-right corner, colorful.
