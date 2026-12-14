@@ -363,6 +363,10 @@
   // that contains exactly one distinct video id; a feed-level container
   // holds many videos and picking the first would download the wrong one.
   function findVideoPageUrl(video) {
+    // On a clip/video page, the URL itself is the video being watched;
+    // the page also links recommended videos, never pick from those.
+    const pageMatch = location.pathname.match(/(video|clip)(-?\d+_\d+)/);
+    if (pageMatch) return location.href;
     let node = video;
     for (let depth = 0; depth < 6 && node; depth++) {
       const ids = new Map();
