@@ -11,7 +11,7 @@ const browser = [
   "C:/Program Files/Google/Chrome/Application/chrome.exe",
   "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
   "/usr/bin/chromium", "/usr/bin/google-chrome",
-].find(bin => bin && fs.existsSync(bin));
+].find(bin => bin && path.isAbsolute(bin) && fs.existsSync(bin));
 
 async function checkGrid(runExtension) {
   const checks = [];
@@ -25,10 +25,10 @@ async function checkGrid(runExtension) {
     onMessage: { addListener() {} },
     sendMessage(msg, done) { downloads.push(msg.items); done({ started: msg.items.length }); }
   } };
-  let photoOnly = false;
+  let photoOnly = false, mismatch = false;
   const fetch = async (url, opts) => {
     requests.push(url);
-    const pk = new URL(url).pathname.split("/")[4];
+    const pk = mismatch ? "999" : new URL(url).pathname.split("/")[4];
     const media = { pk, image_versions2: { candidates: [{ url: "https://s.cdninstagram.com/poster.jpg" }] } };
     if (!photoOnly) media.video_versions = [{ url: "https://s.cdninstagram.com/" + pk + ".mp4" }];
     return { ok: true, json: async () => ({ items: [media] }) };
@@ -59,7 +59,8 @@ async function checkGrid(runExtension) {
     const box = cell.getBoundingClientRect();
     const b = button(name).getBoundingClientRect();
     check(Math.abs(b.left + b.width / 2 - box.left - box.width / 2) <= 1 &&
-      Math.abs(b.top + b.height / 2 - box.top - box.height / 2) <= 1, name + " centered");
+      Math.abs(b.top + b.height / 2 - box.top - box.height * 0.75) <= 1 &&
+      b.top > box.top + box.height / 2 + 16 && b.bottom <= box.bottom, name + " below engagement row");
   }
   button("css").click();
   check(!requests.length, "ignore synthetic clicks");
@@ -71,12 +72,35 @@ async function checkGrid(runExtension) {
   await click("noLink");
   check(downloads.at(-1)[0].url.endsWith("/12345.mp4"), "linkless cover");
   Object.defineProperty(tile("cache").querySelector("img"), "currentSrc", {
-    value: "https://s.cdninstagram.com/cover.jpg?ig_cache_key=" + btoa("67890") + ".1"
+    configurable: true, value: "https://s.cdninstagram.com/cover.jpg?ig_cache_key=" + btoa("67890") + ".1"
   });
   await click("cache");
   check(downloads.at(-1)[0].url.endsWith("/67890.mp4"), "thumbnail cache key");
   await click("layers");
   check(downloads.at(-1)[0].url.endsWith("/7.mp4"), "prefer overlay link over background");
+  const before = requests.length;
+  tile("noLink").querySelector("img").dataset.shortcode = "B";
+  await click("noLink");
+  check(requests.length === before, "conflicting card and cover identifiers cannot select a Reel");
+  tile("cache").dataset.mediaId = "12345";
+  await click("cache");
+  check(requests.length === before, "conflicting cached thumbnail and card identifiers stop");
+  delete tile("cache").dataset.mediaId;
+  for (const prefix of ["http://s.cdninstagram.com", "https://s.cdninstagram.com:8443", "https://user@s.cdninstagram.com"]) {
+    Object.defineProperty(tile("cache").querySelector("img"), "currentSrc", {
+      configurable: true, value: prefix + "/cover.jpg?ig_cache_key=" + btoa("67890")
+    });
+    await click("cache");
+  }
+  check(requests.length === before, "invalid cover origins cannot select an ID");
+  const saved = downloads.length;
+  Object.defineProperty(tile("preview").querySelector("video"), "currentSrc", {
+    value: "https://s.cdninstagram.com/fallback.mp4"
+  });
+  mismatch = true;
+  await click("preview");
+  check(downloads.length === saved, "metadata mismatch blocks the card fallback");
+  mismatch = false;
   photoOnly = true;
   const count = downloads.length;
   await click("image");
@@ -87,6 +111,10 @@ async function checkGrid(runExtension) {
   location.pathname = "/test.user/";
   tile("grid").innerHTML = '<a id="regular" href="/test.user/p/B/"><img></a>';
   scan();
+  const regularBox = tile("regular").getBoundingClientRect();
+  const regularButton = button("regular").getBoundingClientRect();
+  check(regularButton.top > regularBox.top + regularBox.height / 2 + 16 &&
+    regularButton.bottom <= regularBox.bottom, "regular post button clears likes and comments");
   await click("regular");
   check(downloads.at(-1)[0].url.endsWith("poster.jpg"), "regular photos still work");
   location.pathname = "/test.user/reels/";
@@ -94,12 +122,28 @@ async function checkGrid(runExtension) {
   scan();
   scan();
   check(document.querySelectorAll(".igms-grid-btn").length === 2, "switch back without duplicates");
+  const post = tile("post-actions").closest("article");
+  const clickBar = async () => {
+    handlers.get(post.querySelector(".igms-bar-btn"))({ isTrusted: true, preventDefault() {}, stopPropagation() {} });
+    await new Promise(resolve => setTimeout(resolve, 0));
+  };
+  const initial = requests.length;
+  await clickBar();
+  check(requests.length === initial, "unidentified action bar ignores the surrounding grid");
+  post.insertAdjacentHTML("beforeend", '<a href="/p/B/"></a><a href="/p/C/"></a>');
+  await clickBar();
+  check(requests.length === initial, "ambiguous post links stop before fetching");
+  post.lastElementChild.remove();
+  await clickBar();
+  check(requests.length === initial + 1 && requests.at(-1).endsWith("/media/1/info/"),
+    "existing action bar resolves the current post at click time");
   return checks;
 }
 
 test("Instagram profile tabs, grid geometry and media selection", { skip: !browser }, () => {
   const source = fs.readFileSync(path.join(__dirname, "../content.js"), "utf8");
-  const file = path.join(os.tmpdir(), "igms-grid-" + process.pid + ".html");
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "igms-grid-"));
+  const file = path.join(temp, "grid.html");
   const html = `<!doctype html><meta charset="utf-8"><style>
     #grid { display:grid; grid-template-columns:repeat(3,180px); }
     #grid > *, #grid img, #grid video, .cover { display:block; width:180px; height:282px; }
@@ -136,8 +180,8 @@ test("Instagram profile tabs, grid geometry and media selection", { skip: !brows
         ${source}
       }).then(checks => finish("PASS " + checks.length), error => finish("FAIL " + error.message));
     </script>`;
-  fs.writeFileSync(file, html, { flag: "wx" });
   try {
+    fs.writeFileSync(file, html, { flag: "wx", mode: 0o600 });
     const out = execFileSync(browser, [
       "--headless", "--no-first-run", "--disable-background-networking", "--disable-extensions",
       "--disable-sync", "--virtual-time-budget=1200", "--dump-dom", pathToFileURL(file).href,
@@ -146,6 +190,7 @@ test("Instagram profile tabs, grid geometry and media selection", { skip: !brows
     assert.match(result || "No browser test result", /^PASS /);
     console.log("Instagram layout checks:", result);
   } finally {
-    fs.unlinkSync(file);
+    fs.rmSync(file, { force: true });
+    fs.rmdirSync(temp);
   }
 });

@@ -1,7 +1,7 @@
 // IG Media Saver - content script
 // Adds a one-click download button to Instagram posts, Reels, carousels,
 // profile grids and Stories. Media URLs are resolved through Instagram's
-// own web API (same requests the page itself makes), with a DOM fallback.
+// own web API. Never collect unrelated media from the whole document.
 
 (() => {
   "use strict";
@@ -36,7 +36,8 @@
     if (!href) return null;
     try {
       const url = new URL(href, location.href);
-      if (url.origin !== "https://www.instagram.com" || url.protocol !== "https:") return null;
+      if (url.origin !== "https://www.instagram.com" || url.protocol !== "https:" ||
+          url.username || url.password) return null;
       const match = url.pathname.match(/^\/(?:[\w.]+\/)?(p|reels?|tv)\/([\w-]{1,32})\/?$/);
       return match && { code: match[2], reel: match[1] !== "p" };
     } catch {
@@ -44,14 +45,12 @@
     }
   }
 
-  function shortcodeFromUrl(url) {
-    return igPost(url)?.code || null;
+  function storyIdFromPath() {
+    // Only the current route identifies a Story. Ignore query strings and fragments.
+    return location.pathname.match(/^\/stories\/[^/]+\/(\d{1,32})\/?$/)?.[1] || null;
   }
 
-  function storyIdFromUrl(url) {
-    const m = (url || "").match(/\/stories\/[^/]+\/(\d+)/);
-    return m ? m[1] : null;
-  }
+  class MediaMismatch extends Error {}
 
   function extFromUrl(url, fallback) {
     const m = (url || "").match(/\.(mp4|jpg|jpeg|png|webp)(?:\?|$)/i);
@@ -71,10 +70,21 @@
     );
     if (!res.ok) throw new Error("media info " + res.status);
     const data = await res.json();
-    const item = data && data.items && data.items[0];
-    if (!item) throw new Error("no media item");
-    if (expectedCode && item.code && item.code !== expectedCode) throw new Error("different reel");
-    if (videoOnly && typeof item.pk === "string" && item.pk !== mediaId) throw new Error("different reel");
+    if (!Array.isArray(data?.items) || data.items.length !== 1 || !data.items[0]) {
+      throw new MediaMismatch();
+    }
+    const item = data.items[0];
+    const pk = typeof item.pk === "string" || Number.isSafeInteger(item.pk) ? String(item.pk) : null;
+    const fullId = typeof item.id === "string" ? /^(\d+)(?:_\d+)?$/.exec(item.id)?.[1] : null;
+    const codeId = typeof item.code === "string" ? shortcodeToMediaId(item.code) : null;
+    if ((item.code != null && !codeId) || (typeof item.id === "string" && !fullId)) {
+      throw new MediaMismatch();
+    }
+    const identifiers = [pk, fullId, codeId].filter(value => value != null);
+    if (!identifiers.length || identifiers.some(value => value !== mediaId) ||
+        (expectedCode && item.code && item.code !== expectedCode)) {
+      throw new MediaMismatch();
+    }
 
     const username = (item.user && item.user.username) || "instagram";
     const code = item.code || mediaId;
@@ -120,41 +130,6 @@
       }
     });
     return best;
-  }
-
-  function domMediaItems(container, baseName) {
-    const items = [];
-    const seen = new Set();
-    container.querySelectorAll("video").forEach((v) => {
-      const src = v.currentSrc || v.src;
-      if (src && !src.startsWith("blob:") && !seen.has(src)) {
-        seen.add(src);
-        items.push({ url: absolutize(src), filename: `${baseName}_${items.length + 1}.mp4` });
-      }
-    });
-    container.querySelectorAll("img").forEach((img) => {
-      let url = img.currentSrc || img.src;
-      if (img.srcset) {
-        let bestW = 0;
-        img.srcset.split(",").forEach((part) => {
-          const [u, w] = part.trim().split(/\s+/);
-          const width = parseInt(w) || 0;
-          if (u && width > bestW) {
-            bestW = width;
-            url = u;
-          }
-        });
-        if (bestW && bestW < 320) return;
-      }
-      if (url && !seen.has(url)) {
-        seen.add(url);
-        items.push({
-          url: absolutize(url),
-          filename: `${baseName}_${items.length + 1}.${extFromUrl(url, "jpg")}`,
-        });
-      }
-    });
-    return items;
   }
 
   function requestDownload(items) {
@@ -210,26 +185,51 @@
     return el;
   }
 
-  // codeHint: shortcode known from the clicked element (grid links etc.)
-  async function downloadPost(container, codeHint) {
-    let code = codeHint || shortcodeFromUrl(location.href);
-    if (!code && container) {
-      const link = container.querySelector(IG_LINKS);
-      if (link) code = shortcodeFromUrl(link.getAttribute("href"));
-    }
-    const storyId = codeHint ? null : storyIdFromUrl(location.href);
-    const mediaId = storyId || (code && shortcodeToMediaId(code));
+  // Every IG entry point must resolve one target before making a request.
+  // Never substitute other page media if the API fails or cannot confirm it.
+  function noIgTarget() {
+    toast("无法确认要下载的帖子或快拍，请打开对应内容后重试。");
+  }
 
-    if (mediaId) {
-      try {
-        const items = await fetchMediaItems(mediaId);
-        if (sendDownload(items)) return;
-      } catch (e) {
-        console.warn("[IG Media Saver] API failed, DOM fallback");
-      }
+  async function downloadInstagram(target) {
+    const mediaId = target?.id || (target?.code && shortcodeToMediaId(target.code));
+    if (!mediaId || !/^[1-9]\d*$/.test(mediaId)) return noIgTarget();
+    try {
+      const items = await fetchMediaItems(mediaId, {
+        expectedCode: target.code, videoOnly: !!target.reel,
+      });
+      if (!sendDownload(items)) toast("该内容没有可下载的媒体，已停止下载。");
+    } catch (e) {
+      if (e instanceof MediaMismatch) return toast("媒体编号不一致或无法确认，已停止下载。");
+      toast("无法读取选中的内容，请打开帖子或快拍后重试。");
     }
-    const items = domMediaItems(container || document.body, "ig_media");
-    if (!sendDownload(items)) toast("No downloadable media found here.");
+  }
+
+  function scopedPost(scope, route = null) {
+    if (!scope || scope === document.body || scope === document.documentElement) return null;
+    let selected = route;
+    for (const link of scope.querySelectorAll(IG_LINKS)) {
+      const post = igPost(link.getAttribute("href"));
+      if (!post) continue;
+      if (selected && post.code !== selected.code) return null;
+      selected = post;
+    }
+    return selected;
+  }
+
+  function downloadCurrentInstagram() {
+    if (location.pathname.startsWith("/stories/")) return downloadInstagram({ id: storyIdFromPath() });
+    const route = igPost(location.href);
+    if (route) return downloadInstagram(route);
+
+    // In a feed, never assume that the first article is the active one.
+    const visible = [...document.querySelectorAll("article")].filter(article => {
+      const r = article.getBoundingClientRect();
+      return r.width > 0 && r.height > 0 && r.bottom > 0 && r.top < innerHeight &&
+        r.right > 0 && r.left < innerWidth && article.querySelector("img, video");
+    });
+    if (visible.length !== 1) return noIgTarget();
+    return downloadInstagram(scopedPost(visible[0]));
   }
 
 
@@ -341,14 +341,18 @@
   function vkIdentity(record, id) {
     if (!record) return null;
     const [owner, video] = id.split("_");
-    const oid = record.owner_id ?? record.ownerId ?? record.oid;
-    const vid = record.video_id ?? record.videoId ?? record.vid ?? record.id ?? record.vkid;
-    if (oid != null && String(oid) !== owner) return false;
-    if (vid != null && String(vid) !== video && String(vid) !== id) return false;
-    const full = [record.video, record.full_id, record.vkid, vid]
-      .filter(value => /^-?\d+_\d+$/.test(value));
-    if (full.length) return full.every(value => String(value) === id);
-    return oid != null && vid != null ? true : null;
+    const ids = values => values.filter(v => v != null);
+    const owners = ids([record.owner_id, record.ownerId, record.oid]);
+    const videos = ids([record.video_id, record.videoId, record.vid, record.id]);
+    const scalar = v => typeof v === "string" || Number.isSafeInteger(v);
+    if (owners.some(v => !scalar(v) || String(v) !== owner)) return false;
+    if (videos.some(v => !scalar(v) || (String(v) !== video && String(v) !== id))) return false;
+    const full = [record.video, record.full_id, record.vkid, ...videos]
+      .filter(v => typeof v === "string" && /^-?\d+_\d+$/.test(v));
+    if (full.length) return full.every(v => v === id);
+    if (!videos.length && scalar(record.vkid)) videos.push(record.vkid);
+    if (videos.some(v => String(v) !== video)) return false;
+    return owners.length && videos.length ? true : null;
   }
 
   // Follow only known media fields. Never inherit an ID into a recommendations list.
@@ -374,7 +378,7 @@
       }
     }
     const meta = vkIdentity(record.mvData, id);
-    if (meta === false) return [];
+    if (meta === false || vkIdentity(record, id) === false) return [];
     inspect(record, false, 0);
     if (meta === true) inspect(record.player, true, 0);
     return candidates;
@@ -795,14 +799,18 @@
     );
   }
 
-  // The post container around an action bar: nearest ancestor holding media.
-  function postContainerFor(bar) {
-    let el = bar.parentElement;
-    for (let depth = 0; el && depth < 8; depth++) {
-      if (el.querySelector("img, video")) return el;
-      el = el.parentElement;
+  function downloadFromBar(bar) {
+    if (!bar.isConnected || location.pathname.startsWith("/stories/")) return noIgTarget();
+    const route = igPost(location.href);
+    const article = bar.closest("article");
+    if (article) return downloadInstagram(scopedPost(article, route));
+    // Only consider a local media container, never a page or feed root.
+    let scope = bar.parentElement;
+    for (let depth = 0; scope && depth < 8; depth++, scope = scope.parentElement) {
+      if (scope.matches('body, html, main, [role="main"], [role="feed"]')) break;
+      if (scope.querySelector("img, video")) return downloadInstagram(scopedPost(scope, route));
     }
-    return bar.parentElement || document.body;
+    return noIgTarget();
   }
 
 
@@ -831,8 +839,7 @@
         return;
       }
       control.dataset.igmsAnchor = "1";
-      const container = postContainerFor(bar);
-      const btn = makeBarButton(() => downloadPost(container, null));
+      const btn = makeBarButton(() => downloadFromBar(bar));
       if (control.parentElement !== bar) {
         control.parentElement.parentElement.insertBefore(
           btn, control.parentElement
@@ -853,18 +860,25 @@
   // Some Reels covers are CSS backgrounds with no anchor. Only use identifiers
   // from that card. Never fall back to the first reel elsewhere on the page.
   function reelCoverId(card, cover) {
+    const ids = new Set();
     for (const el of [card, cover]) {
-      const id = el?.dataset.mediaId?.match(/^(\d{1,32})(?:_\d+)?$/);
-      if (id) return id[1];
+      const raw = el?.dataset.mediaId;
+      if (raw != null) ids.add(raw.match(/^(\d{1,32})(?:_\d+)?$/)?.[1]);
       const code = el?.dataset.shortcode;
-      if (code && /^[\w-]{1,32}$/.test(code)) return shortcodeToMediaId(code);
+      if (code != null) ids.add(shortcodeToMediaId(code));
     }
-    if (!cover) return null;
+    const cached = cover && coverCacheId(cover);
+    if (cached) ids.add(cached);
+    return ids.size === 1 ? [...ids][0] : null;
+  }
+
+  function coverCacheId(cover) {
     const src = cover.currentSrc || cover.src || cover.poster ||
       getComputedStyle(cover).backgroundImage.match(/url\(["']?([^"')]+)/)?.[1];
     if (!src) return null;
     try {
       const url = new URL(src, location.href);
+      if (url.protocol !== "https:" || url.port || url.username || url.password) return null;
       if (!url.hostname.endsWith(".cdninstagram.com") && !url.hostname.endsWith(".fbcdn.net")) return null;
       const key = url.searchParams.get("ig_cache_key")?.split(".")[0];
       if (!key || key.length > 64) return null;
@@ -873,28 +887,13 @@
     } catch { return null; }
   }
 
-  async function downloadGridCard(card) {
+  function downloadGridCard(card) {
+    if (!card.isConnected) return noIgTarget();
     const post = igPost(card.getAttribute("href"));
-    if (!onReelsGrid() && !post?.reel) {
-      if (post) return downloadPost(card, post.code);
-      toast("帖子已切换，请重新点击。");
-      return;
-    }
+    if (post) return downloadInstagram({ ...post, reel: post.reel || onReelsGrid() });
+    if (!onReelsGrid() || card.hasAttribute("href")) return noIgTarget();
     const cover = card.matches(COVER) ? card : card.querySelector(COVER);
-    const id = post ? shortcodeToMediaId(post.code) : reelCoverId(card, cover);
-    const video = card.querySelector("video");
-    const src = video?.currentSrc || video?.src;
-    if (id) {
-      try {
-        const items = await fetchMediaItems(id, { videoOnly: true, expectedCode: post?.code });
-        if (sendDownload(items)) return;
-      } catch { /* The same card may have a playable MP4. */ }
-    }
-    if (src && /^https:\/\/[^?#]+\.mp4(?:[?#]|$)/i.test(src) && !/[?&]byte(?:start|end)=/i.test(src)) {
-      sendDownload([{ url: src, filename: "ig_media_1.mp4" }]);
-      return;
-    }
-    toast("未找到这条短视频的 MP4，请打开该视频后再试。");
+    return downloadInstagram({ id: reelCoverId(card, cover), reel: true });
   }
 
   function decorateInstagramGrid() {
@@ -954,7 +953,7 @@
       btn.classList.add("igms-grid-btn");
       btn.setAttribute("aria-label", "下载这条内容");
       Object.assign(btn.style, {
-        width: "44px", height: "44px", top: "50%", right: "auto",
+        width: "44px", height: "44px", top: "75%", right: "auto",
         left: "50%", transform: "translate(-50%, -50%)",
       });
       host.appendChild(btn);
@@ -967,8 +966,7 @@
     // Action-bar download button next to Save, wherever the bar is.
     findActionBars().forEach(({ bar, buttons }) => {
       bar.dataset.igmsBar = "1";
-      const container = postContainerFor(bar);
-      const btn = makeBarButton(() => downloadPost(container, null));
+      const btn = makeBarButton(() => downloadFromBar(bar));
       const saveBtn = buttons.find((b) =>
         SAVE_LABELS.some((l) => svgLabel(b).includes(l))
       );
@@ -987,39 +985,10 @@
     decorateFloating();
   }
 
-  // Guaranteed fallback: a fixed download button at bottom-right that
-  // downloads the post currently most visible on screen.
+  // The keyboard shortcut and the floating button share the same selection rules.
   function decorateFloating() {
     if (document.querySelector(".igms-floating-btn")) return;
-    const btn = makeOverlayButton(() => {
-      if (!IS_IG) {
-        downloadGeneric();
-        return;
-      }
-      let best = null;
-      let bestArea = 0;
-      document.querySelectorAll("img, video").forEach((m) => {
-        const r = m.getBoundingClientRect();
-        if (r.width < 250 || r.height < 250) return;
-        const visW = Math.min(r.right, innerWidth) - Math.max(r.left, 0);
-        const visH = Math.min(r.bottom, innerHeight) - Math.max(r.top, 0);
-        const area = Math.max(0, visW) * Math.max(0, visH);
-        if (area > bestArea) {
-          bestArea = area;
-          best = m;
-        }
-      });
-      if (!best) {
-        toast("No media on screen.");
-        return;
-      }
-      let container = best;
-      for (let depth = 0; container && depth < 8; depth++) {
-        if (container.querySelector && container.querySelector('a[href*="/p/"], a[href*="/reel/"]')) break;
-        container = container.parentElement;
-      }
-      downloadPost(container || best.parentElement || document.body, null);
-    });
+    const btn = makeOverlayButton(IS_IG ? downloadCurrentInstagram : downloadGeneric);
     btn.classList.add("igms-floating-btn");
     btn.title = "Download current post (IG Media Saver)";
     btn.style.cssText +=
@@ -1035,7 +1004,7 @@
       if (!inStory) b.remove();
     });
     if (!inStory || document.querySelector(".igms-story-btn")) return;
-    const btn = makeOverlayButton(() => downloadPost(document.body, null));
+    const btn = makeOverlayButton(() => downloadInstagram({ id: storyIdFromPath() }));
     btn.classList.add("igms-story-btn");
     btn.style.position = "fixed";
     btn.style.top = "70px";
@@ -1072,7 +1041,7 @@
   chrome.runtime.onMessage.addListener((msg, sender) => {
     if (IS_IG && sender.id === chrome.runtime.id && !sender.tab &&
         msg?.type === "igms-download-current") {
-      downloadPost(document.querySelector("article"), null);
+      downloadCurrentInstagram();
     }
   });
 

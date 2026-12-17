@@ -81,6 +81,15 @@ test("invalid sources reject the entire batch before starting downloads", async 
   assert.equal(saved.length, 0);
 });
 
+test("media URLs have an explicit HTTPS authority and valid host labels", async () => {
+  const { request, saved } = worker();
+  for (const url of ["https://a..fbcdn.net/x", "https://-a.fbcdn.net/x",
+    "https://a.fbcdn.net/\nx", "https:///a.fbcdn.net/x", "https://a.fbcdn.net\\foo"]) {
+    assert.equal((await request([photo, { ...photo, url }])).error, "source");
+  }
+  assert.equal(saved.length, 0);
+});
+
 test("only flat platform media names are allowed", async () => {
   const { request, saved } = worker();
   for (const filename of [undefined, 1, "ig_sub/dir_1.jpg", "ig_sub\\dir_1.jpg", "ig_a..b_1.jpg",
@@ -117,7 +126,7 @@ test("shortcut needs only a tab ID and targets the top frame", () => {
   assert.deepEqual(sent, [[2, "igms-download-current", 0]]);
 });
 
-function page(href, media = [photo], gridHref) {
+function page(href, media = [photo], gridHref, response) {
   const location = new URL(href);
   const elements = [], requests = [], { request, saved } = worker();
   const element = () => ({
@@ -140,11 +149,12 @@ function page(href, media = [photo], gridHref) {
   const fetch = async (url, options) => {
     requests.push({ url, options });
     const carousel_media = media.map(({ url }) => ({ image_versions2: { candidates: [{ url }] } }));
-    return { ok: true, json: async () => ({ items: [{ code: "AB", carousel_media }] }),
+    const identity = location.pathname.startsWith("/stories/") ? { pk: "123" } : { code: "AB" };
+    return { ok: response !== null, json: async () => response ?? { items: [{ ...identity, carousel_media }] },
       text: async () => JSON.stringify({ owner_id: -1, id: 2, files: { mp4_720: clip.url } }) };
   };
   vm.runInNewContext(read("content.js").toString(), {
-    document, location, chrome: { runtime }, fetch, URL, URLSearchParams,
+    document, location, chrome: { runtime }, fetch, URL, URLSearchParams, innerWidth: 1024, innerHeight: 800,
     MutationObserver: class { observe() {} }, setTimeout() {}, setInterval() {}, getComputedStyle: () => ({}),
   });
   const click = isTrusted => elements.findLast(el => el.click).click({ isTrusted, preventDefault() {}, stopPropagation() {} });
@@ -177,6 +187,26 @@ test("shortcut only acts on Instagram from the extension worker", async () => {
   assert.equal(v.requests.length, 0);
 });
 
+test("a Story path inside a query or fragment cannot override the selected post", async () => {
+  for (const suffix of ["?ref=/stories/sample/123/", "#/stories/sample/456/"]) {
+    const p = page(sender.url + suffix);
+    p.shortcut({ id: sender.id });
+    await settle();
+    assert.equal(p.requests[0].url, ig + "/api/v1/media/1/info/");
+    assert.equal(p.saved.length, 1);
+  }
+});
+
+test("a different returned shortcode stops the download including DOM fallback", async () => {
+  const p = page(ig + "/p/AC/");
+  p.document.body.querySelectorAll = tag => tag === "img" ? [{ src: photo.url }] : [];
+  p.shortcut({ id: sender.id });
+  await settle();
+  assert.equal(p.requests.length, 1);
+  assert.equal(p.saved.length, 0);
+  assert.match(p.elements.at(-1).textContent, /编号不一致/);
+});
+
 test("blocked Instagram batches show a warning and never retry", async () => {
   for (const [media, expected] of [[Array(21).fill(photo), /Maximum 20/], [[photo, clip], /Unsupported/]]) {
     const p = page(sender.url, media);
@@ -187,18 +217,67 @@ test("blocked Instagram batches show a warning and never retry", async () => {
   }
 });
 
-test("Instagram DOM fallback accepts media and blocks more than 20 together", async () => {
+test("Instagram shortcut and floating button never download the whole page", async () => {
   for (const count of [2, 21]) {
     const p = page(ig + "/");
     const images = Array.from({ length: count }, (_, n) => ({ src: photo.url + "&index=" + n }));
     p.document.body.querySelectorAll = tag => tag === "img" ? images : [];
     p.shortcut({ id: sender.id });
+    p.click(true);
     await settle();
     assert.equal(p.requests.length, 0);
-    assert.equal(p.saved.length, count > 20 ? 0 : count);
-    if (count > 20) assert.match(p.elements.at(-1).textContent, /Maximum 20/);
-    else assert.equal(p.saved[0].filename, "ig_media_1.jpg");
+    assert.equal(p.saved.length, 0);
+    assert.match(p.elements.at(-1).textContent, /无法确认/);
   }
+});
+
+test("feed requires a single visible post with one distinct link target", async () => {
+  const article = (...links) => ({
+    getBoundingClientRect: () => ({ width: 320, height: 300, left: 0, right: 320, top: 0, bottom: 300 }),
+    querySelector: () => ({}), querySelectorAll: () => links.map(href => ({ getAttribute: () => href })),
+  });
+  const a = article("/p/AB/", "/p/AB/?ref=share");
+  for (const articles of [[a, article("/p/AC/")], [article("/p/AB/", "/p/AC/")], [article()], [a]]) {
+    const p = page(ig + "/");
+    p.document.querySelectorAll = tag => tag === "article" ? articles : [];
+    p.click(true);
+    await settle();
+    const allowed = articles.length === 1 && articles[0] === a;
+    assert.equal(p.requests.length, Number(allowed));
+    assert.equal(p.saved.length, Number(allowed));
+  }
+});
+
+test("missing Story ID or failed metadata never falls back to page images", async () => {
+  for (const path of ["/stories/sample/", "/stories/sample/123/", "/p/AB/"]) {
+    const p = page(ig + path, [], undefined, null);
+    p.document.body.querySelectorAll = () => [{ src: photo.url }];
+    p.click(true);
+    await settle();
+    assert.equal(p.requests.length, Number(path !== "/stories/sample/"));
+    assert.equal(p.saved.length, 0);
+    assert.match(p.elements.at(-1).textContent, /无法/);
+  }
+});
+
+test("unidentified, conflicting or multiple API results cannot authorize downloads", async () => {
+  const media = { image_versions2: { candidates: [{ url: photo.url }] } };
+  for (const items of [[], [media], [{ ...media, pk: "1", id: "2_30" }],
+      [{ ...media, pk: "1", code: "AC" }], [{ ...media, pk: "1" }, { ...media, pk: "2" }]]) {
+    const p = page(sender.url, [], undefined, { items });
+    p.shortcut({ id: sender.id });
+    await settle();
+    assert.equal(p.saved.length, 0);
+    assert.match(p.elements.at(-1).textContent, /无法确认/);
+  }
+});
+
+test("one identified carousel can still save all 20 files", async () => {
+  const p = page(sender.url, Array(20).fill(photo));
+  p.click(true);
+  await settle();
+  assert.equal(p.requests.length, 1);
+  assert.equal(p.saved.length, 20);
 });
 
 test("VK grid only requests supported video pages without redirects", async () => {

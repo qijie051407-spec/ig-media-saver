@@ -123,6 +123,23 @@ test("an empty or redirected detail page falls back only to the same-origin targ
   }
 });
 
+test("conflicting VK identifiers and non-scalar identifiers are rejected", async () => {
+  for (const record of [
+    { ...chosen, oid: 321 },
+    { ...chosen, videoId: "200003" },
+    { ...chosen, id: [200002] },
+    { ...chosen, owner_id: [-100001] },
+  ]) {
+    const p = grid({ detail: html(record) });
+    await p.click();
+    assert.equal(p.saved.length, 0);
+  }
+  const options = { oid: 321, mvData: chosen, player: { params: [{ url720: other }] } };
+  const p = grid({ detail: "", player: JSON.stringify({ payload: ["0", [options]] }) });
+  await p.click();
+  assert.equal(p.saved.length, 0);
+});
+
 test("a conflicting or unavailable player cannot start a download", async () => {
   for (const player of [
     { payload: ["8", []] },

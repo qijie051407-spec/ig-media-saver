@@ -21,11 +21,15 @@ function senderSite(sender) {
 }
 
 function mediaUrl(value, site) {
-  if (typeof value !== "string") return null;
+  // Reject ambiguous input before URL() silently normalizes it.
+  if (typeof value !== "string" || !/^https:\/\/[^/\\]/i.test(value) ||
+      /[\u0000-\u001f\u007f\\]/.test(value)) return null;
   try {
     const url = new URL(value);
     if (url.protocol !== "https:" || url.port || url.username || url.password) return null;
     const host = url.hostname;
+    if (host.length > 253 || host.split(".").some(label =>
+      !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(label))) return null;
     const allowed = site === "ig"
       ? host.endsWith(".cdninstagram.com") || host.endsWith(".fbcdn.net")
       : host.endsWith(".vkuservideo.net") || host.endsWith(".vkuser.net") ||
