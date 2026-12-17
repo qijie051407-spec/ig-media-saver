@@ -62,6 +62,28 @@ async function checkGrid(runExtension) {
       Math.abs(b.top + b.height / 2 - box.top - box.height * 0.75) <= 1 &&
       b.top > box.top + box.height / 2 + 16 && b.bottom <= box.bottom, name + " below engagement row");
   }
+  // A page stylesheet can pin absolute children to the tile's corner.
+  const overrides = document.createElement("style");
+  overrides.textContent = "#grid > * { position:static !important } #grid button { inset:0 !important }";
+  document.head.appendChild(overrides);
+  for (const [width, height] of [[185, 288], [282, 440]]) {
+    tile("grid").style.gridTemplateColumns = "repeat(3," + width + "px)";
+    for (const node of tile("grid").querySelectorAll(":scope > *, img, video, .cover")) {
+      node.style.width = width + "px";
+      node.style.height = height + "px";
+    }
+    scan();
+    for (const name of ["image", "css", "preview", "wrapped", "layers"]) {
+      const r = tile(name).getBoundingClientRect();
+      const b = button(name).getBoundingClientRect();
+      check(Math.abs(b.left + b.width / 2 - r.left - r.width / 2) <= 1 &&
+        Math.abs(b.top + b.height / 2 - r.top - r.height * 0.75) <= 1,
+        name + " position at " + width);
+    }
+  }
+  overrides.remove();
+  scan();
+  check(!tile("image").style.position, "leave native tile positioning untouched");
   button("css").click();
   check(!requests.length, "ignore synthetic clicks");
   await click("css");

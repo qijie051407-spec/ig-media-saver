@@ -851,6 +851,31 @@
   }
 
   const gridButtons = new Map();
+
+  // A static link need not be the button's containing block. Measure both
+  // rectangles instead of changing the layout of Instagram's own overlays.
+  function alignGridButtons() {
+    const updates = [];
+    for (const [host, { btn }] of gridButtons) {
+      const tile = host.getBoundingClientRect();
+      const box = btn.getBoundingClientRect();
+      if (!tile.width || !tile.height || !box.width || !box.height) continue;
+      const dx = tile.left + tile.width / 2 - box.left - box.width / 2;
+      const dy = tile.top + tile.height * 0.75 - box.top - box.height / 2;
+      if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5) continue;
+      // Convert viewport deltas back to CSS pixels under scaled ancestors.
+      updates.push([btn, parseFloat(btn.style.left) + dx * 44 / box.width,
+        parseFloat(btn.style.top) + dy * 44 / box.height]);
+    }
+    for (const [btn, x, y] of updates) {
+      btn.style.setProperty("left", x + "px", "important");
+      btn.style.setProperty("top", y + "px", "important");
+    }
+  }
+
+  const gridResize = IS_IG && typeof ResizeObserver !== "undefined"
+    ? new ResizeObserver(alignGridButtons) : null;
+  if (IS_IG) globalThis.addEventListener?.("resize", alignGridButtons);
   const COVER = 'img, video, [style*="background-image"], [style*="background: url"]';
 
   function onReelsGrid() {
@@ -942,23 +967,24 @@
     // while the same node is reused, and read its current link at click time.
     for (const [host, entry] of gridButtons) {
       if (cards.get(host) !== entry.card || entry.btn.parentElement !== host) {
+        gridResize?.unobserve(host);
         entry.btn.remove();
         gridButtons.delete(host);
       }
     }
     for (const [host, card] of cards) {
       if (gridButtons.has(host)) continue;
-      if (getComputedStyle(host).position === "static") host.style.position = "relative";
       const btn = makeOverlayButton(() => downloadGridCard(card));
       btn.classList.add("igms-grid-btn");
       btn.setAttribute("aria-label", "下载这条内容");
-      Object.assign(btn.style, {
-        width: "44px", height: "44px", top: "75%", right: "auto",
-        left: "50%", transform: "translate(-50%, -50%)",
-      });
+      btn.style.cssText += "position:absolute!important;inset:0 auto auto 0!important;" +
+        "width:44px!important;height:44px!important;box-sizing:border-box!important;" +
+        "transform:none!important;transition:none!important;";
       host.appendChild(btn);
       gridButtons.set(host, { btn, card });
+      gridResize?.observe(host);
     }
+    alignGridButtons();
   }
 
   function decorateMedia() {
